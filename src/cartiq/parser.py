@@ -15,8 +15,8 @@ class Line(BaseModel):
     quantity: Decimal
     unit: str
     unit_price: Decimal
-    tax_rate: Decimal
-    tax_amount: Decimal
+    tax_rate: Decimal | None
+    tax_amount: Decimal | None
     total: Decimal
 
 
@@ -51,5 +51,7 @@ def parse_invoice(xml: bytes) -> Invoice:
         issued_at = issued_at.astimezone(costa_rica)
     lines = []
     for line in root.findall(f"{namespace}DetalleServicio/{namespace}LineaDetalle"):
-        lines.append(Line(number=text(line, "NumeroLinea"), cabys=text(line, "CodigoCABYS"), code_type=text(line, "CodigoComercial/Tipo"), code=text(line, "CodigoComercial/Codigo"), description=text(line, "Detalle"), quantity=text(line, "Cantidad"), unit=text(line, "UnidadMedida"), unit_price=text(line, "PrecioUnitario"), tax_rate=text(line, "Impuesto/Tarifa"), tax_amount=text(line, "Impuesto/Monto"), total=text(line, "MontoTotalLinea")))
+        tax_rate = line.findtext(f"{namespace}Impuesto/{namespace}Tarifa")
+        tax_amount = line.findtext(f"{namespace}Impuesto/{namespace}Monto")
+        lines.append(Line(number=text(line, "NumeroLinea"), cabys=text(line, "CodigoCABYS"), code_type=text(line, "CodigoComercial/Tipo"), code=text(line, "CodigoComercial/Codigo"), description=text(line, "Detalle"), quantity=text(line, "Cantidad"), unit=text(line, "UnidadMedida"), unit_price=text(line, "PrecioUnitario"), tax_rate=tax_rate, tax_amount=tax_amount, total=text(line, "MontoTotalLinea")))
     return Invoice(clave=text(root, "Clave"), number=text(root, "NumeroConsecutivo"), issued_at=issued_at, store_id=text(root, "Emisor/Identificacion/Numero"), store_name=text(root, "Emisor/Nombre"), currency=text(root, "ResumenFactura/CodigoTipoMoneda/CodigoMoneda"), total=text(root, "ResumenFactura/TotalComprobante"), lines=lines)

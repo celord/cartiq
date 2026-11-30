@@ -29,8 +29,8 @@ CREATE TABLE invoice_line (
     quantity numeric NOT NULL,
     unit text NOT NULL,
     unit_price numeric NOT NULL,
-    tax_rate numeric NOT NULL,
-    tax_amount numeric NOT NULL,
+    tax_rate numeric,
+    tax_amount numeric,
     line_total numeric NOT NULL,
     PRIMARY KEY (invoice_id, line_number)
 );
