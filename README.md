@@ -102,6 +102,38 @@ sites are spaced approximately one second apart. Walmart lines are resolved
 by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
 `pid`) through `getProductsByKeyword`.
 
+## MCP search service
+
+Add the following to the existing `~/.config/cartiq/config.toml` (the top-level
+`owner` is the only owner the service can query):
+
+```toml
+[mcp]
+bearer_token_file = "mcp-token"
+```
+
+Generate a long random token into `~/.config/cartiq/mcp-token` and protect it
+with `chmod 600`. The path is relative to the config directory, or may be
+absolute. The MCP service reads the token from that file, not the environment
+or command line. Restart it after changing the file. The config directory is
+mounted read-only by Compose; paths inside the config must exist inside that
+mount.
+
+Apply migrations first with any ingestion, matching, or CABYS command (for
+example, `uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq`).
+Then start the optional service with `docker compose --profile mcp up --build -d`.
+Connect an MCP Streamable HTTP client to `http://localhost:8000/mcp` with
+`Authorization: Bearer <token>`; other Compose services can use
+`http://mcp:8000/mcp`. The port is bound to localhost. HTTP does not encrypt
+the token, so do not expose it to untrusted networks without TLS. The service
+does not run migrations and its queries use read-only transactions.
+
+`search_purchases` accepts optional Spanish keyword `query`, inclusive `from`
+and `to` dates (`YYYY-MM-DD`, Costa Rica local time), and a case-insensitive
+Store name substring. An omitted or empty query lists purchases. Results have
+at most 50 lines, with `has_more`, and preserve exact monetary values as
+strings alongside each Invoice's currency.
+
 ## CABYS catalog
 
 Every Invoice Line carries a 13-digit CABYS code, so purchases can be grouped
