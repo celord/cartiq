@@ -1,9 +1,13 @@
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
+
+DOCUMENT_TYPES = {"FacturaElectronica": "Factura", "TiqueteElectronico": "Tiquete"}
+COSTA_RICA = ZoneInfo("America/Costa_Rica")
 
 
 class Line(BaseModel):
@@ -22,6 +26,7 @@ class Line(BaseModel):
 
 class Invoice(BaseModel):
     clave: str
+    document_type: str
     number: str
     issued_at: datetime
     store_id: str
@@ -31,11 +36,33 @@ class Invoice(BaseModel):
     lines: list[Line]
 
 
-def parse_invoice(xml: bytes) -> Invoice:
-    root = ET.fromstring(xml)
+@dataclass(frozen=True)
+class NotAnInvoice:
+    """A Hacienda document that records no purchase (e.g. MensajeHacienda)."""
+
+    root: str
+
+
+def strip_item_prefix(description: str, item_number: str) -> str:
+    """Remove PriceSmart's item-number prefix from a line description."""
+    prefix = item_number.strip()
+    if not prefix or not description.startswith(prefix):
+        return description
+    remainder = description[len(prefix) :].lstrip(" \t-–—:")
+    return remainder or description
+
+
+def parse_invoice(xml: bytes) -> Invoice | NotAnInvoice:
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise ValueError(f"Malformed XML: {error}") from error
     namespace = root.tag.partition("}")[0] + "}" if root.tag.startswith("{") else ""
-    if root.tag != namespace + "FacturaElectronica":
-        raise ValueError("Only FacturaElectronica is supported")
+    name = root.tag.removeprefix(namespace)
+    if name == "MensajeHacienda":
+        return NotAnInvoice(root=root.tag)
+    if name not in DOCUMENT_TYPES:
+        raise ValueError(f"Unsupported document: {name}")
 
     def text(element: ET.Element, path: str) -> str:
         value = element.findtext("/".join(namespace + part for part in path.split("/")))
@@ -44,22 +71,25 @@ def parse_invoice(xml: bytes) -> Invoice:
         return value
 
     issued_at = datetime.fromisoformat(text(root, "FechaEmision"))
-    costa_rica = ZoneInfo("America/Costa_Rica")
     if issued_at.tzinfo is None:
-        issued_at = issued_at.replace(tzinfo=costa_rica)
+        issued_at = issued_at.replace(tzinfo=COSTA_RICA)
     else:
-        issued_at = issued_at.astimezone(costa_rica)
+        issued_at = issued_at.astimezone(COSTA_RICA)
     lines = []
     for line in root.findall(f"{namespace}DetalleServicio/{namespace}LineaDetalle"):
         tax_rate = line.findtext(f"{namespace}Impuesto/{namespace}Tarifa")
         tax_amount = line.findtext(f"{namespace}Impuesto/{namespace}Monto")
+        description = text(line, "Detalle")
+        item_number = line.findtext(f"{namespace}UnidadMedidaComercial")
+        if item_number is not None:
+            description = strip_item_prefix(description, item_number)
         lines.append(
             Line(
                 number=text(line, "NumeroLinea"),
                 cabys=text(line, "CodigoCABYS"),
                 code_type=text(line, "CodigoComercial/Tipo"),
                 code=text(line, "CodigoComercial/Codigo"),
-                description=text(line, "Detalle"),
+                description=description,
                 quantity=text(line, "Cantidad"),
                 unit=text(line, "UnidadMedida"),
                 unit_price=text(line, "PrecioUnitario"),
@@ -70,6 +100,7 @@ def parse_invoice(xml: bytes) -> Invoice:
         )
     return Invoice(
         clave=text(root, "Clave"),
+        document_type=DOCUMENT_TYPES[name],
         number=text(root, "NumeroConsecutivo"),
         issued_at=issued_at,
         store_id=text(root, "Emisor/Identificacion/Numero"),

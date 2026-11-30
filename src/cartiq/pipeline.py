@@ -3,10 +3,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 import psycopg
+from psycopg.types.json import Json
 
 from cartiq.catalog import StoreCatalog
 from cartiq.mailbox import Mailbox
-from cartiq.parser import parse_invoice
+from cartiq.parser import NotAnInvoice, parse_invoice
+
+CATALOG_ADAPTERS = {"3102007223": "vtex", "3101231707": "bloomreach"}
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +94,18 @@ def match_products(
 def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
     started = datetime.now(UTC)
     count = 0
+    errors: list[dict[str, str]] = []
     for message in mailbox.messages():
-        invoice = parse_invoice(message.xml)
+        try:
+            parsed = parse_invoice(message.xml)
+        except ValueError as error:
+            mailbox.add_label(message.id, "cartiq/error")
+            errors.append({"message_id": message.id, "error": str(error)})
+            continue
+        if isinstance(parsed, NotAnInvoice):
+            mailbox.add_label(message.id, "cartiq/processed")
+            continue
+        invoice = parsed
         with psycopg.connect(database_url) as conn:
             conn.execute(
                 """INSERT INTO store (id, name, catalog_adapter) VALUES (%s, %s, %s)
@@ -101,7 +114,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                 (
                     invoice.store_id,
                     invoice.store_name,
-                    "vtex" if invoice.store_id == "3102007223" else None,
+                    CATALOG_ADAPTERS.get(invoice.store_id),
                 ),
             )
             invoice_id = conn.execute(
@@ -109,7 +122,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                 INSERT INTO invoice (clave, owner, store_id, document_type,
                     numero_consecutivo, issued_at, currency, total, raw_xml,
                     gmail_message_id, gmail_link)
-                VALUES (%s, %s, %s, 'Factura', %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (clave) DO UPDATE SET owner = EXCLUDED.owner,
                     store_id = EXCLUDED.store_id, document_type = EXCLUDED.document_type,
                     numero_consecutivo = EXCLUDED.numero_consecutivo,
@@ -123,6 +136,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                     invoice.clave,
                     owner,
                     invoice.store_id,
+                    invoice.document_type,
                     invoice.number,
                     invoice.issued_at,
                     invoice.currency,
@@ -162,6 +176,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
         count += 1
     with psycopg.connect(database_url) as conn:
         conn.execute(
-            "INSERT INTO ingestion_run (started_at, finished_at, processed_count) VALUES (%s, %s, %s)",
-            (started, datetime.now(UTC), count),
+            """INSERT INTO ingestion_run (started_at, finished_at, processed_count,
+               error_count, errors) VALUES (%s, %s, %s, %s, %s)""",
+            (started, datetime.now(UTC), count, len(errors), Json(errors)),
         )
