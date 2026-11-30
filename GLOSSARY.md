@@ -1,0 +1,15 @@
+# Glossary
+
+**Invoice** — A Costa Rican *Factura Electrónica* received by email from a Store, recording one purchase.
+
+**Invoice Line** — One purchased item on an Invoice, with its often cryptic description, quantity and price.
+
+**Store** — A retailer that issues Invoices (v1: Walmart Costa Rica, PriceSmart Costa Rica).
+
+**Catalog Product** — A product as the Store's own website describes it, with a readable name.
+
+**Product Match** — The link between an Invoice Line and the Catalog Product it refers to.
+
+**Product Matcher** — The component that finds Product Matches by querying a Store's website through its undocumented internal endpoints (e.g. Walmart CR's GraphQL).
+
+**Chat** — The conversational interface where the user asks questions about their purchases (v1: Telegram).
