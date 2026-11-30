@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/facturaElectronica">
+  <Clave>00000000000000000000000000000000000000000000000001</Clave>
+  <NumeroConsecutivo>00100001010000000001</NumeroConsecutivo>
+  <FechaEmision>2025-11-16T10:15:30</FechaEmision>
+  <Emisor><Nombre>Walmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3102007223</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>1234567890123</CodigoCABYS><CodigoComercial><Tipo>03</Tipo><Codigo>0123456789012</Codigo></CodigoComercial><Cantidad>2</Cantidad><UnidadMedida>Unid</UnidadMedida><Detalle>ARROZ FICTICIO</Detalle><PrecioUnitario>100.12345</PrecioUnitario><Impuesto><Tarifa>13</Tarifa><Monto>26.03210</Monto></Impuesto><MontoTotalLinea>226.27900</MontoTotalLinea></LineaDetalle>
+    <LineaDetalle><NumeroLinea>2</NumeroLinea><CodigoCABYS>9876543210987</CodigoCABYS><CodigoComercial><Tipo>03</Tipo><Codigo>0987654321098</Codigo></CodigoComercial><Cantidad>1.5</Cantidad><UnidadMedida>kg</UnidadMedida><Detalle>FRUTA FICTICIA</Detalle><PrecioUnitario>200.20</PrecioUnitario><Impuesto><Tarifa>1</Tarifa><Monto>3.003</Monto></Impuesto><MontoTotalLinea>303.303</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1</TipoCambio></CodigoTipoMoneda><TotalComprobante>529.582</TotalComprobante></ResumenFactura>
+</FacturaElectronica>
