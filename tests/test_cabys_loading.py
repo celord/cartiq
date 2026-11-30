@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from cabys_xlsx import build_cabys_xlsx
 
-from cartiq.cabys import CabysSourceError, load_cabys
+from cartiq.cabys import CabysSourceError, check_cabys, load_cabys
 from cartiq.http import FakeHttpSource, HttpError, HttpResponse
 
 URL = "https://bccr.example.invalid/catalogo-de-bienes-servicios-1.xlsx"
@@ -178,3 +178,126 @@ def test_an_empty_catalog_sheet_refuses_to_retire_everything(db):
             "SELECT sha256, loaded_at FROM cabys_version"
         ).fetchone() == (hashlib.sha256(good).hexdigest(), FIRST_LOAD)
         assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
+
+
+def test_check_cabys_skips_the_download_when_head_metadata_matches(db):
+    body = build_cabys_xlsx([CAFE, INSECTICIDA])
+    source = FakeHttpSource(get_response=responded(body))
+    load_cabys(db, source, URL, now=FIRST_LOAD)
+    source.calls.clear()
+    source.head_response = head_only(body)
+
+    result = check_cabys(db, source, URL, now=SECOND_LOAD)
+
+    assert (result.reloaded, result.problem, result.load) == (False, None, None)
+    assert source.calls == [("HEAD", URL)]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT loaded_at FROM cabys_version").fetchone() == (
+            FIRST_LOAD,
+        )
+        assert conn.execute("SELECT ok, problem FROM cabys_health").fetchone() == (
+            True,
+            None,
+        )
+
+
+def test_check_cabys_refreshes_metadata_without_reloading_when_sha_matches(db):
+    body = build_cabys_xlsx([CAFE])
+    source = FakeHttpSource(get_response=responded(body))
+    load_cabys(db, source, URL, now=FIRST_LOAD)
+    source.calls.clear()
+    source.head_response = head_only(body, LM2)  # BCCR re-served the same file.
+    source.get_response = responded(body, LM2)
+
+    result = check_cabys(db, source, URL, now=SECOND_LOAD)
+
+    assert (result.reloaded, result.problem) == (False, None)
+    assert source.calls == [("HEAD", URL), ("GET", URL)]
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT sha256, last_modified, loaded_at FROM cabys_version"
+        ).fetchone() == (hashlib.sha256(body).hexdigest(), LM2, FIRST_LOAD)
+
+
+def test_missing_head_headers_fall_back_to_the_content_hash(db):
+    body = build_cabys_xlsx([CAFE])
+    source = FakeHttpSource(get_response=responded(body))
+    load_cabys(db, source, URL, now=FIRST_LOAD)
+    source.calls.clear()
+    source.head_response = HttpResponse(200, {})
+
+    result = check_cabys(db, source, URL, now=SECOND_LOAD)
+
+    assert (result.reloaded, result.problem) == (False, None)
+    assert source.calls == [("HEAD", URL), ("GET", URL)]
+
+
+def test_check_cabys_reloads_when_the_file_changed_in_place(db):
+    first = build_cabys_xlsx([CAFE])
+    source = FakeHttpSource(get_response=responded(first))
+    load_cabys(db, source, URL, now=FIRST_LOAD)
+    second = build_cabys_xlsx([CAFE, INSECTICIDA])
+    # Same Last-Modified, different size: a silent in-place revision.
+    source.head_response = head_only(second)
+    source.get_response = responded(second)
+
+    result = check_cabys(db, source, URL, now=SECOND_LOAD)
+
+    assert (result.reloaded, result.problem) == (True, None)
+    assert (result.load.codes, result.load.added) == (2, 9)
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM cabys_category").fetchone() == (18,)
+        assert conn.execute(
+            "SELECT sha256, loaded_at FROM cabys_version"
+        ).fetchone() == (hashlib.sha256(second).hexdigest(), SECOND_LOAD)
+
+
+def test_check_cabys_loads_the_catalog_the_first_time_without_a_head(db):
+    body = build_cabys_xlsx([CAFE, INSECTICIDA])
+    source = FakeHttpSource(head_response=head_only(body), get_response=responded(body))
+
+    result = check_cabys(db, source, URL, now=FIRST_LOAD)
+
+    assert (result.reloaded, result.problem) == (True, None)
+    assert result.load.codes == 2
+    assert source.calls == [("GET", URL)]
+
+
+def test_broken_head_is_recorded_as_a_health_problem_without_touching_data(db):
+    body = build_cabys_xlsx([CAFE])
+    load_cabys(db, FakeHttpSource(get_response=responded(body)), URL, now=FIRST_LOAD)
+
+    unreachable = FakeHttpSource(head_response=HttpError("connection refused"))
+    result = check_cabys(db, unreachable, URL, now=SECOND_LOAD)
+    assert (result.reloaded, result.load) == (False, None)
+    assert "connection refused" in result.problem
+    assert unreachable.calls == [("HEAD", URL)]
+
+    missing = FakeHttpSource(head_response=HttpResponse(404, {}))
+    result = check_cabys(db, missing, URL, now=SECOND_LOAD)
+    assert result.problem == f"{URL} returned HTTP 404"
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok, problem FROM cabys_health").fetchone() == (
+            False,
+            f"{URL} returned HTTP 404",
+        )
+        assert conn.execute(
+            "SELECT sha256, loaded_at FROM cabys_version"
+        ).fetchone() == (
+            hashlib.sha256(body).hexdigest(),
+            FIRST_LOAD,
+        )
+
+
+def test_check_cabys_reports_problems_instead_of_raising(db):
+    html = b"<html><body>Moved</body></html>"
+    source = FakeHttpSource(get_response=responded(html))
+
+    result = check_cabys(db, source, URL, now=FIRST_LOAD)
+
+    assert (result.reloaded, result.load) == (False, None)
+    assert result.problem == f"{URL} is not an xlsx file"
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
+        assert conn.execute("SELECT count(*) FROM cabys_version").fetchone() == (0,)

@@ -62,6 +62,21 @@ class CabysLoadResult:
     unflagged_lines: int
 
 
+@dataclass(frozen=True)
+class CabysStamp:
+    sha256: str
+    last_modified: str | None
+    size_bytes: int
+    loaded_at: datetime
+
+
+@dataclass(frozen=True)
+class CabysCheckResult:
+    reloaded: bool
+    problem: str | None = None
+    load: CabysLoadResult | None = None
+
+
 def normalize_tax(value: object) -> Decimal | None:
     """Normalize the messy ``Impuesto`` column: 0.13, ``13%``, ``Exento``, ``na``."""
     if value is None:
@@ -145,6 +160,61 @@ def load_cabys(
     """
     response = _download(database_url, source, url)
     return _store(database_url, url, response, now=now)
+
+
+def check_cabys(
+    database_url: str,
+    source: HttpSource,
+    url: str = DEFAULT_SOURCE_URL,
+    *,
+    now: datetime | None = None,
+) -> CabysCheckResult:
+    """Reload only if HEAD Last-Modified/size, then SHA-256, show the file changed.
+
+    Source problems never raise: they are recorded as CABYS health problems and
+    returned, so an unattended check logs and moves on.
+    """
+    now = now or datetime.now(UTC)
+    stamp = _read_stamp(database_url)
+    if stamp is not None:
+        try:
+            head = source.head(url)
+        except HttpError as error:
+            problem = _record_problem(
+                database_url, url, f"could not check {url}: {error}"
+            )
+            return CabysCheckResult(False, problem)
+        if head.status != 200:
+            problem = _record_problem(
+                database_url, url, f"{url} returned HTTP {head.status}"
+            )
+            return CabysCheckResult(False, problem)
+        last_modified = head.header("Last-Modified")
+        size = head.header("Content-Length")
+        if (
+            last_modified is not None
+            and size is not None
+            and size.isdigit()
+            and last_modified == stamp.last_modified
+            and int(size) == stamp.size_bytes
+        ):
+            _record_health(database_url, url, None)
+            logger.info("CABYS catalog unchanged at %s", url)
+            return CabysCheckResult(False)
+    try:
+        response = _download(database_url, source, url)
+        if (
+            stamp is not None
+            and hashlib.sha256(response.body).hexdigest() == stamp.sha256
+        ):
+            _touch_stamp(database_url, response)
+            _record_health(database_url, url, None)
+            logger.info("CABYS file at %s changed metadata but not content", url)
+            return CabysCheckResult(False)
+        load = _store(database_url, url, response, now=now)
+    except CabysSourceError as error:
+        return CabysCheckResult(False, str(error))
+    return CabysCheckResult(True, None, load)
 
 
 def _download(database_url: str, source: HttpSource, url: str) -> HttpResponse:
@@ -247,6 +317,24 @@ def _record_problem(database_url: str, url: str, problem: str) -> str:
     logger.error("CABYS: %s", problem)
     _record_health(database_url, url, problem)
     return problem
+
+
+def _read_stamp(database_url: str) -> CabysStamp | None:
+    with psycopg.connect(database_url) as conn:
+        row = conn.execute(
+            "SELECT sha256, last_modified, size_bytes, loaded_at"
+            " FROM cabys_version WHERE id = 1"
+        ).fetchone()
+    return CabysStamp(*row) if row is not None else None
+
+
+def _touch_stamp(database_url: str, response: HttpResponse) -> None:
+    """Record re-served metadata so the next HEAD check short-circuits again."""
+    with psycopg.connect(database_url) as conn:
+        conn.execute(
+            "UPDATE cabys_version SET last_modified = %s, size_bytes = %s WHERE id = 1",
+            (response.header("Last-Modified"), len(response.body)),
+        )
 
 
 def _record_health(database_url: str, url: str, problem: str | None) -> None:
