@@ -13,6 +13,7 @@ import psycopg
 
 from cartiq.catalog import (
     CatalogProduct,
+    PriceSmartCatalog,
     RequestThrottle,
     WalmartCatalog,
     walmart_ean13,
@@ -413,3 +414,141 @@ def test_does_not_match_unsupported_codes_or_stores(db):
     assert catalog.lookups == []
     with psycopg.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM product_match").fetchone() == (0,)
+
+
+def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
+    xml = (Path(__file__).parent / "fixtures/pricesmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(
+                (monotonic(), self.path, self.headers.get("User-Agent"), body)
+            )
+            if body[0]["q"] == "112233":
+                self.send_response(503)
+                self.end_headers()
+                return
+            payload = {
+                "response": {
+                    "numFound": 2,
+                    "docs": [
+                        {
+                            "pid": "999999",
+                            "title": "Wrong product",
+                            "price_CR": 100,
+                            "fractionDigits": 2,
+                        },
+                        {
+                            "pid": "389596",
+                            "title": "Arroz Jazmín Exacto",
+                            "brand": "Member's Selection",
+                            "slug": "arroz-jazmin-exacto",
+                            "currency": "CRC",
+                            "price_CR": 999500,
+                            "fractionDigits": 2,
+                        },
+                    ],
+                }
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        catalog = PriceSmartCatalog(base_url=f"http://127.0.0.1:{server.server_port}")
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        match_products(db, {"bloomreach": catalog}, now=now)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    assert len(requests) == 2
+    assert requests[1][0] - requests[0][0] >= 0.9
+    assert all("cartiq" in user_agent.lower() for _, _, user_agent, _ in requests)
+    assert all(
+        path == "/api/br_discovery/getProductsByKeyword" for _, path, _, _ in requests
+    )
+    search = requests[0][3]
+    assert isinstance(search, list) and len(search) == 1
+    assert search[0]["q"] == "389596"
+    assert search[0]["search_type"] == "keyword"
+    assert search[0]["account_id"] == "7024"
+    assert search[0]["auth_key"] == "ev7libhybjg5h1d1"
+    assert search[0]["domain_key"] == "pricesmart_bloomreach_io_es"
+    assert search[0]["view_id"] == "CR"
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT name, brand, size, url, latest_price FROM catalog_product"
+        ).fetchall() == [
+            (
+                "Arroz Jazmín Exacto",
+                "Member's Selection",
+                None,
+                f"http://127.0.0.1:{server.server_port}/es-cr/producto/arroz-jazmin-exacto",
+                Decimal("9995.00"),
+            )
+        ]
+        assert conn.execute(
+            "SELECT line_number, lookup_key FROM product_match"
+        ).fetchall() == [(1, "389596")]
+        assert conn.execute(
+            "SELECT match_attempted_at FROM invoice_line WHERE line_number = 2"
+        ).fetchone() == (now,)
+
+
+def test_bloomreach_inexact_hits_and_invalid_response_stay_unmatched(db):
+    xml = (Path(__file__).parent / "fixtures/pricesmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+            if body[0]["q"] == "389596":
+                self.wfile.write(
+                    json.dumps(
+                        {
+                            "response": {
+                                "numFound": 1,
+                                "docs": [{"pid": "999999", "title": "Wrong"}],
+                            }
+                        }
+                    ).encode()
+                )
+            else:
+                self.wfile.write(b"{broken json")
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        catalog = PriceSmartCatalog(
+            base_url=f"http://127.0.0.1:{server.server_port}",
+            throttle=RequestThrottle(0),
+        )
+        match_products(db, {"bloomreach": catalog})
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM product_match").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM catalog_product").fetchone() == (0,)
+        assert conn.execute(
+            "SELECT count(*) FROM invoice_line WHERE match_attempted_at IS NOT NULL"
+        ).fetchone() == (2,)

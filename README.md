@@ -23,12 +23,14 @@ the SQL migrations before ingesting. This skeleton uses an in-memory mailbox:
 labels are not persisted to Gmail, and the message ID must be supplied by the
 caller. Gmail integration and error handling are deferred to later tickets.
 
-Run the Walmart Product Matcher separately after ingestion:
+Run the Product Matcher (Walmart and PriceSmart) separately after ingestion:
 
 ```sh
 uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
 ```
 
 The matcher reuses cached products, leaves missing products and site errors
-unmatched, and retries those lines after one week. Requests to Walmart are
-spaced approximately one second apart.
+unmatched, and retries those lines after one week. Requests to the store
+sites are spaced approximately one second apart. Walmart lines are resolved
+by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
+`pid`) through `getProductsByKeyword`.

@@ -53,6 +53,8 @@ class RequestThrottle:
 
 _shared_throttle = RequestThrottle()
 
+USER_AGENT = "cartiq/0.1 (grocery invoice product matcher)"
+
 
 class WalmartCatalog:
     def __init__(
@@ -73,7 +75,7 @@ class WalmartCatalog:
         query = urlencode({"fq": f"alternateIds_Ean:{key}"})
         request = Request(
             f"{self.base_url}/api/catalog_system/pub/products/search?{query}",
-            headers={"User-Agent": "cartiq/0.1 (grocery invoice product matcher)"},
+            headers={"User-Agent": USER_AGENT},
         )
         self.throttle.wait()
         with urlopen(request, timeout=self.timeout) as response:
@@ -97,4 +99,81 @@ class WalmartCatalog:
                     url=product.get("link"),
                     latest_price=Decimal(str(price)) if price is not None else None,
                 )
+        return None
+
+
+class PriceSmartCatalog:
+    """Bloomreach Discovery adapter for pricesmart.com.
+
+    The item number on the Factura Electronica (CodigoComercial Tipo 01) is
+    the Bloomreach ``pid``. The endpoint and its public client keys were
+    derived from the site's own front end (research #4) and may rotate;
+    ``price_CR`` is an integer in minor units (``fractionDigits`` decimals).
+    """
+
+    ACCOUNT_ID = "7024"
+    AUTH_KEY = "ev7libhybjg5h1d1"
+    DOMAIN_KEY = "pricesmart_bloomreach_io_es"
+
+    def __init__(
+        self,
+        base_url: str = "https://www.pricesmart.com",
+        *,
+        throttle: RequestThrottle = _shared_throttle,
+        timeout: float = 10,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.throttle = throttle
+        self.timeout = timeout
+
+    def lookup_key(self, code_type: str, code: str) -> str | None:
+        return code if code_type == "01" else None
+
+    def lookup(self, key: str) -> CatalogProduct | None:
+        search = [
+            {
+                "q": key,
+                "rows": 10,
+                "start": 0,
+                "account_id": self.ACCOUNT_ID,
+                "auth_key": self.AUTH_KEY,
+                "domain_key": self.DOMAIN_KEY,
+                "search_type": "keyword",
+                "request_id": 1,
+                "url": f"{self.base_url}/es-cr/busqueda",
+                "ref_url": f"{self.base_url}/es-CR",
+                "view_id": "CR",
+                "fl": "pid,title,brand,slug,currency,price_CR,fractionDigits",
+            }
+        ]
+        request = Request(
+            f"{self.base_url}/api/br_discovery/getProductsByKeyword",
+            data=json.dumps(search).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+        )
+        self.throttle.wait()
+        with urlopen(request, timeout=self.timeout) as response:
+            body = json.load(response)
+        docs = body.get("response", {}).get("docs") if isinstance(body, dict) else None
+        if not isinstance(docs, list):
+            raise TypeError("Unexpected Bloomreach response")
+        for doc in docs:
+            if str(doc.get("pid")) != key:
+                continue
+            price = doc.get("price_CR")
+            fraction_digits = int(doc.get("fractionDigits", 2))
+            slug = doc.get("slug")
+            return CatalogProduct(
+                name=doc["title"],
+                brand=doc.get("brand"),
+                url=f"{self.base_url}/es-cr/producto/{slug}" if slug else None,
+                latest_price=(
+                    Decimal(str(price)).scaleb(-fraction_digits)
+                    if price is not None
+                    else None
+                ),
+            )
         return None

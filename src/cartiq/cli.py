@@ -2,7 +2,7 @@ import argparse
 import os
 from pathlib import Path
 
-from cartiq.catalog import WalmartCatalog
+from cartiq.catalog import PriceSmartCatalog, WalmartCatalog
 from cartiq.mailbox import FakeMailbox, Message
 from cartiq.migrations import migrate
 from cartiq.pipeline import ingest, match_products
@@ -35,4 +35,7 @@ def main() -> None:
         mailbox = FakeMailbox([Message(args.message_id, args.xml.read_bytes())])
         ingest(args.database_url, mailbox, owner=args.owner)
     elif args.command == "match":
-        match_products(args.database_url, {"vtex": WalmartCatalog()})
+        match_products(
+            args.database_url,
+            {"vtex": WalmartCatalog(), "bloomreach": PriceSmartCatalog()},
+        )
