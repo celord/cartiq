@@ -1,6 +1,7 @@
 import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -8,6 +9,8 @@ from cabys_xlsx import build_cabys_xlsx
 
 from cartiq.cabys import CabysSourceError, check_cabys, load_cabys
 from cartiq.http import FakeHttpSource, HttpError, HttpResponse
+from cartiq.mailbox import FakeMailbox, Message
+from cartiq.pipeline import ingest
 
 URL = "https://bccr.example.invalid/catalogo-de-bienes-servicios-1.xlsx"
 LM1 = "Tue, 01 Apr 2025 12:00:00 GMT"
@@ -301,3 +304,39 @@ def test_check_cabys_reports_problems_instead_of_raising(db):
     with psycopg.connect(db) as conn:
         assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
         assert conn.execute("SELECT count(*) FROM cabys_version").fetchone() == (0,)
+
+
+def test_lines_are_flagged_unknown_when_the_catalog_does_not_have_their_codes(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT line_number, cabys_unknown FROM invoice_line ORDER BY line_number"
+        ).fetchall() == [(1, True), (2, True)]
+
+
+def test_a_catalog_revision_unflags_lines_whose_codes_arrived(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    arroz = ("1234567890123", "Arroz ficticio", "13%")
+    body = build_cabys_xlsx([arroz])
+    load_cabys(db, FakeHttpSource(get_response=responded(body)), URL, now=FIRST_LOAD)
+
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT line_number, cabys_unknown FROM invoice_line ORDER BY line_number"
+        ).fetchall() == [(1, False), (2, True)]
+
+    revised = build_cabys_xlsx([arroz, ("9876543210987", "Fruta ficticia", "Exento")])
+    result = load_cabys(
+        db, FakeHttpSource(get_response=responded(revised, LM2)), URL, now=SECOND_LOAD
+    )
+
+    assert result.unflagged_lines == 1
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT cabys_unknown FROM invoice_line ORDER BY line_number"
+        ).fetchall() == [(False,), (False,)]
