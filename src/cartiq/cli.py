@@ -92,6 +92,12 @@ def main() -> None:
                 config = load_config(config_dir(args.config_dir))
             except (FileNotFoundError, ValueError) as error:
                 parser.error(str(error))
+            if config.gmail is None:
+                parser.error(
+                    f"{config_dir(args.config_dir) / 'config.toml'}: no [gmail]"
+                    " section; add the Gmail settings to ingest from Gmail"
+                    " (see the README)"
+                )
             owner = args.owner or config.owner
             mailbox = GmailMailbox(
                 build_gmail_service(config.gmail), store_labels=config.store_labels

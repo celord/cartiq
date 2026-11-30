@@ -1,5 +1,6 @@
 import pytest
 
+from cartiq.cabys import DEFAULT_SOURCE_URL
 from cartiq.config import config_dir, load_config
 
 CONFIG_TOML = """\
@@ -28,6 +29,28 @@ def test_loads_owner_store_labels_and_gmail_secret_paths(tmp_path):
     assert config.gmail.credentials_file == tmp_path / "credentials.json"
     assert config.gmail.token_file == tmp_path / "token.json"
     assert config.gmail.scopes == ("https://www.googleapis.com/auth/gmail.modify",)
+    # The CABYS source URL falls back to the current BCCR file.
+    assert config.cabys_source_url == DEFAULT_SOURCE_URL
+
+
+def test_gmail_section_is_optional_for_commands_that_do_not_read_gmail(tmp_path):
+    write_config(tmp_path, 'owner = "dueno"\nstore_labels = ["facturas/walmart"]\n')
+
+    config = load_config(tmp_path)
+
+    assert config.gmail is None
+    assert config.owner == "dueno"
+
+
+def test_reads_the_cabys_source_url(tmp_path):
+    write_config(
+        tmp_path,
+        CONFIG_TOML + '\n[cabys]\nsource_url = "https://bccr.example.invalid/c.xlsx"\n',
+    )
+
+    config = load_config(tmp_path)
+
+    assert config.cabys_source_url == "https://bccr.example.invalid/c.xlsx"
 
 
 def test_keeps_absolute_secret_paths_and_custom_scopes(tmp_path):
@@ -64,15 +87,17 @@ def test_missing_config_file_raises_with_a_pointer(tmp_path):
         'store_labels = ["a"]\n[gmail]\ncredentials_file = "c"\ntoken_file = "t"\n',
         'owner = "dueno"\n[gmail]\ncredentials_file = "c"\ntoken_file = "t"\n',
         'owner = "dueno"\nstore_labels = []\n[gmail]\ncredentials_file = "c"\ntoken_file = "t"\n',
-        'owner = "dueno"\nstore_labels = ["a"]\n',
         'owner = "dueno"\nstore_labels = ["a"]\n[gmail]\ntoken_file = "t"\n',
+        'owner = "dueno"\nstore_labels = ["a"]\n[cabys]\nsource_url = ""\n',
+        'owner = "dueno"\nstore_labels = ["a"]\ncabys = "not-a-table"\n',
     ],
     ids=[
         "no-owner",
         "no-store-labels",
         "empty-store-labels",
-        "no-gmail",
         "no-credentials",
+        "empty-cabys-source-url",
+        "cabys-not-a-table",
     ],
 )
 def test_incomplete_config_raises_value_error(tmp_path, body):
