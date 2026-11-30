@@ -37,6 +37,135 @@ class FakeWalmartCatalog:
         return result
 
 
+class FakePriceSmartCatalog:
+    def __init__(self):
+        self.products = {}
+        self.lookups = []
+
+    def lookup_key(self, code_type, code):
+        return code if code_type == "01" else None
+
+    def lookup(self, key):
+        self.lookups.append(key)
+        result = self.products.get(key)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
+    xml = (Path(__file__).parent / "fixtures/pricesmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT id, name, catalog_adapter FROM store"
+        ).fetchall() == [("3101231707", "Prismar de Costa Rica, S.A.", "bloomreach")]
+
+    pricesmart = FakePriceSmartCatalog()
+    walmart = FakeWalmartCatalog()
+    catalogs = {"bloomreach": pricesmart, "vtex": walmart}
+    pricesmart.products["389596"] = CatalogProduct(
+        name="Arroz Jazmín de prueba",
+        brand="Member's Selection",
+        size="9.07 kg",
+        url="https://www.pricesmart.com/es-cr/producto/arroz-jazmin",
+        latest_price=Decimal("9995.00"),
+    )
+    pricesmart.products["112233"] = OSError("site unavailable")
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    match_products(db, catalogs, now=now)
+    assert pricesmart.lookups == ["389596", "112233"]
+    assert walmart.lookups == []
+    with psycopg.connect(db) as conn:
+        assert conn.execute("""
+            SELECT l.line_number, p.store_id, p.code, p.name, p.brand, p.size,
+                   p.url, p.latest_price, p.fetched_at, m.method, m.lookup_key, m.matched_at
+            FROM product_match m JOIN invoice_line l USING (invoice_id, line_number)
+            JOIN catalog_product p ON p.id = m.catalog_product_id
+        """).fetchall() == [
+            (
+                1,
+                "3101231707",
+                "389596",
+                "Arroz Jazmín de prueba",
+                "Member's Selection",
+                "9.07 kg",
+                "https://www.pricesmart.com/es-cr/producto/arroz-jazmin",
+                Decimal("9995.00"),
+                now,
+                "code",
+                "389596",
+                now,
+            )
+        ]
+        assert conn.execute(
+            "SELECT line_number, match_attempted_at FROM invoice_line ORDER BY line_number"
+        ).fetchall() == [(1, now), (2, now)]
+
+    # The failed lookup is retried only once the line is due (>= 7 days).
+    match_products(db, catalogs, now=now + timedelta(days=6))
+    assert pricesmart.lookups == ["389596", "112233"]
+    pricesmart.products["112233"] = CatalogProduct(
+        name="Atún de prueba", latest_price=Decimal("1550.00")
+    )
+    match_products(db, catalogs, now=now + timedelta(days=7))
+    assert pricesmart.lookups == ["389596", "112233", "112233"]
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT line_number FROM product_match ORDER BY line_number"
+        ).fetchall() == [(1,), (2,)]
+        assert conn.execute(
+            "SELECT match_attempted_at FROM invoice_line WHERE line_number = 2"
+        ).fetchone() == (now + timedelta(days=7),)
+
+
+def test_one_run_matches_each_store_with_its_own_adapter(db):
+    walmart_xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    pricesmart_xml = (
+        Path(__file__).parent / "fixtures/pricesmart-factura.xml"
+    ).read_bytes()
+    ingest(
+        db,
+        FakeMailbox(
+            [Message("message-1", walmart_xml), Message("message-2", pricesmart_xml)]
+        ),
+        owner="test-owner",
+    )
+    walmart = FakeWalmartCatalog()
+    pricesmart = FakePriceSmartCatalog()
+    walmart.products[walmart_ean13("0123456789012")] = CatalogProduct(
+        name="Arroz Walmart"
+    )
+    walmart.products[walmart_ean13("0987654321098")] = CatalogProduct(
+        name="Fruta Walmart"
+    )
+    pricesmart.products["389596"] = CatalogProduct(name="Arroz PriceSmart")
+    pricesmart.products["112233"] = CatalogProduct(name="Atún PriceSmart")
+
+    match_products(db, {"vtex": walmart, "bloomreach": pricesmart})
+
+    assert pricesmart.lookups == ["389596", "112233"]
+    assert walmart.lookups == [
+        walmart_ean13("0123456789012"),
+        walmart_ean13("0987654321098"),
+    ]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("""
+            SELECT s.catalog_adapter, p.name FROM product_match m
+            JOIN invoice_line l USING (invoice_id, line_number)
+            JOIN invoice i ON i.id = l.invoice_id
+            JOIN store s ON s.id = i.store_id
+            JOIN catalog_product p ON p.id = m.catalog_product_id
+            ORDER BY p.name
+        """).fetchall() == [
+            ("bloomreach", "Arroz PriceSmart"),
+            ("vtex", "Arroz Walmart"),
+            ("bloomreach", "Atún PriceSmart"),
+            ("vtex", "Fruta Walmart"),
+        ]
+
+
 def test_matching_caches_products_and_retries_unmatched_lines_weekly(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")

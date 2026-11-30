@@ -10,6 +10,14 @@ from cartiq.parser import parse_invoice
 
 logger = logging.getLogger(__name__)
 
+# Known issuers (Emisor cedula juridica) and the catalog adapter that can
+# resolve their Invoice Lines. Invoices from other issuers are stored but
+# cannot be matched.
+STORE_CATALOG_ADAPTERS = {
+    "3102007223": "vtex",  # Walmart Costa Rica
+    "3101231707": "bloomreach",  # Prismar de Costa Rica, S.A. (PriceSmart)
+}
+
 
 def match_products(
     database_url: str,
@@ -101,7 +109,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                 (
                     invoice.store_id,
                     invoice.store_name,
-                    "vtex" if invoice.store_id == "3102007223" else None,
+                    STORE_CATALOG_ADAPTERS.get(invoice.store_id),
                 ),
             )
             invoice_id = conn.execute(

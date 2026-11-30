@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/facturaElectronica">
+  <Clave>11111111111111111111111111111111111111111111111111</Clave>
+  <NumeroConsecutivo>00200001010000000001</NumeroConsecutivo>
+  <FechaEmision>2025-11-20T18:42:11-06:00</FechaEmision>
+  <Emisor><Nombre>Prismar de Costa Rica, S.A.</Nombre><Identificacion><Tipo>02</Tipo><Numero>3101231707</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>1234567890123</CodigoCABYS><CodigoComercial><Tipo>01</Tipo><Codigo>389596</Codigo></CodigoComercial><Cantidad>1</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>389596</UnidadMedidaComercial><Detalle>389596 ARROZ JAZMIN FICTICIO 9.07 KG</Detalle><PrecioUnitario>9995.00000</PrecioUnitario><Impuesto><Tarifa>13</Tarifa><Monto>1299.35000</Monto></Impuesto><MontoTotalLinea>11294.35000</MontoTotalLinea></LineaDetalle>
+    <LineaDetalle><NumeroLinea>2</NumeroLinea><CodigoCABYS>9876543210987</CodigoCABYS><CodigoComercial><Tipo>01</Tipo><Codigo>112233</Codigo></CodigoComercial><Cantidad>2</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>112233</UnidadMedidaComercial><Detalle>112233 ATUN FICTICIO 170 G</Detalle><PrecioUnitario>1550.00000</PrecioUnitario><Impuesto><Tarifa>13</Tarifa><Monto>403.00000</Monto></Impuesto><MontoTotalLinea>3503.00000</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1</TipoCambio></CodigoTipoMoneda><TotalComprobante>14797.350</TotalComprobante></ResumenFactura>
+</FacturaElectronica>
