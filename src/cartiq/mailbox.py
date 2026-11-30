@@ -24,7 +24,11 @@ class FakeMailbox:
         self.labels = {message.id: set() for message in messages}
 
     def messages(self) -> list[Message]:
-        return [message for message in self._messages if not self.labels[message.id] & {"cartiq/processed", "cartiq/error"}]
+        return [
+            message
+            for message in self._messages
+            if not self.labels[message.id] & {"cartiq/processed", "cartiq/error"}
+        ]
 
     def add_label(self, message_id: str, label: str) -> None:
         self.labels[message_id].add(label)
