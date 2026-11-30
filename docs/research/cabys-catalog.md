@@ -80,7 +80,7 @@ Spanish only, one description per level (and the leaf), plus optional free-text 
 ## Change frequency
 
 - First published 2020; versions 2020/2023/2025 (announcement: "se publicó por primera vez en el año 2020"; 2023 and 2025 named in the transition notice).
-- Change-log sheets record per-code changes: `Cambios` (1,708 entries) and `Modificación Cabys` (2,076 entries); change types: `Porcentaje de IVA` (876), `Código` (834), `Descripción` (366). Entries include creation and elimination dates; 301 entries carry an elimination date. Latest creation/effective date in the log: 2026-06-01.
+- Change-log sheets record per-code changes: `Cambios` (1,708 entries) and `Modificación Cabys` (2,076 entries); in `Modificación Cabys` the change types are `Porcentaje de IVA` (876), `Código` (834), `Descripción` (366). Entries include creation and elimination dates; 301 entries carry an elimination date. Latest creation/effective date in the log: 2026-06-01.
 - So expect roughly one named version every 1–2 years **plus silent in-place corrections** to the same file. Codes are eliminated rather than reused, so an Invoice Line may carry a code absent from the current file (older invoices, 2023 codes).
 
 ## Size
