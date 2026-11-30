@@ -152,6 +152,42 @@ an administrator must grant that user `cartiq_sql_reader` as well. Never grant
 the reader role access to additional sensitive tables, membership in other roles,
 or login/superuser/BYPASSRLS privileges.
 
+## Telegram bot
+
+Add these sections to `~/.config/cartiq/config.toml` alongside the `[mcp]`
+section above. Only the listed Telegram user IDs in private chats can use the
+bot; all other updates are ignored.
+
+```toml
+[telegram]
+allowed_user_ids = [123456789] # replace with your Telegram user ID
+token_file = "telegram-token"
+
+[llm]
+key_file = "openrouter.key"
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3.8-27b"
+max_tokens = 1024
+```
+
+Place the Telegram bot token, OpenRouter API key, and MCP bearer token in the
+corresponding files in `~/.config/cartiq/`, and protect them with `chmod 600`.
+Paths may be absolute or relative to the config directory; in Compose they
+must be accessible inside its read-only mount. Create a Telegram bot with
+BotFather and supply your own numeric user ID. Never put secrets in config,
+environment variables, or command-line arguments.
+
+Apply database migrations as described above, then run
+`docker compose --profile bot up --build -d`. This starts the bot and its MCP
+and Postgres dependencies. The bot uses Telegram long polling, so no inbound
+Telegram port is needed. To run locally instead, start MCP and run
+`uv run cartiq bot`; `[mcp] url` defaults to `http://127.0.0.1:8000/mcp`
+and can be configured for a different endpoint. Compose overrides it with
+`CARTIQ_MCP_URL=http://mcp:8000/mcp`.
+
+Each question is independent; conversation memory, `/start`, `/nuevo`,
+`/estado`, and LLM retry/fallback are not implemented yet (#24).
+
 ## CABYS catalog
 
 Every Invoice Line carries a 13-digit CABYS code, so purchases can be grouped
