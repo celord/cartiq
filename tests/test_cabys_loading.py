@@ -1,6 +1,8 @@
 import hashlib
+import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -421,3 +423,96 @@ def test_load_command_exits_with_a_message_when_the_source_is_broken(db):
     assert "could not download" in result.stderr
     with psycopg.connect(db) as conn:
         assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
+
+
+@contextmanager
+def serving(body: bytes):
+    """Serve *body* over local HTTP for GET/HEAD; yields (url, requests)."""
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append("GET")
+            self.send_response(200)
+            self.send_header("Last-Modified", LM1)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            requests.append("HEAD")
+            self.send_response(200)
+            self.send_header("Last-Modified", LM1)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/catalogo.xlsx", requests
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def write_config(directory: Path, source_url: str) -> None:
+    (directory / "config.toml").write_text(
+        'owner = "dueno"\nstore_labels = ["facturas/walmart"]\n\n'
+        f'[cabys]\nsource_url = "{source_url}"\n',
+        encoding="utf-8",
+    )
+
+
+def run_configured_cli(db, config_dir, command, *flags, env=None):
+    environ = dict(os.environ)
+    environ["CARTIQ_CONFIG_DIR"] = str(config_dir)
+    environ.update(env or {})
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from cartiq.cli import main; main()",
+            command,
+            "--database-url",
+            db,
+            *flags,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environ,
+    )
+
+
+def test_load_command_reads_the_source_url_from_config(db, tmp_path):
+    body = build_cabys_xlsx([CAFE, INSECTICIDA])
+    with serving(body) as (url, requests):
+        write_config(tmp_path, url)
+
+        result = run_configured_cli(db, tmp_path, "load-cabys")
+
+        assert result.returncode == 0, result.stderr
+        assert "Loaded 2 CABYS codes" in result.stdout
+    assert requests == ["GET"]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT source_url FROM cabys_health").fetchone() == (url,)
+
+
+def test_flag_and_env_win_over_the_config_source_url(db, tmp_path):
+    body = build_cabys_xlsx([CAFE])
+    with serving(body) as (url, requests):
+        write_config(tmp_path, "http://127.0.0.1:1/broken.xlsx")
+
+        flagged = run_configured_cli(db, tmp_path, "load-cabys", "--source-url", url)
+        assert flagged.returncode == 0, flagged.stderr
+
+        from_env = run_configured_cli(
+            db, tmp_path, "load-cabys", env={"CABYS_SOURCE_URL": url}
+        )
+        assert from_env.returncode == 0, from_env.stderr
+    assert requests == ["GET", "GET"]

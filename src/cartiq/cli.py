@@ -12,6 +12,30 @@ from cartiq.mailbox import FakeMailbox, Message
 from cartiq.migrations import migrate
 from cartiq.pipeline import ingest, match_products
 
+CONFIG_DIR_HELP = (
+    "directory holding config.toml and the Gmail secret files "
+    "(default: $CARTIQ_CONFIG_DIR or ~/.config/cartiq)"
+)
+SOURCE_URL_HELP = (
+    "CABYS catalog xlsx URL (default: $CABYS_SOURCE_URL, then "
+    "'cabys.source_url' in config.toml, then the BCCR 'Cabys 2025' file)"
+)
+
+
+def resolve_source_url(args, parser) -> str:
+    """CABYS URL precedence: --source-url, then env, then config, then default."""
+    if args.source_url:
+        return args.source_url
+    from_env = os.environ.get("CABYS_SOURCE_URL")
+    if from_env:
+        return from_env
+    try:
+        return load_config(config_dir(args.config_dir)).cabys_source_url
+    except FileNotFoundError:
+        return DEFAULT_SOURCE_URL
+    except ValueError as error:
+        parser.error(str(error))
+
 
 def main() -> None:
     logging.basicConfig(
@@ -34,8 +58,7 @@ def main() -> None:
     )
     command.add_argument(
         "--config-dir",
-        help="directory holding config.toml and the Gmail secret files "
-        "(default: $CARTIQ_CONFIG_DIR or ~/.config/cartiq)",
+        help=CONFIG_DIR_HELP,
     )
     command.add_argument(
         "--xml",
@@ -58,11 +81,8 @@ def main() -> None:
         default=os.environ.get("DATABASE_URL"),
         required="DATABASE_URL" not in os.environ,
     )
-    load.add_argument(
-        "--source-url",
-        default=os.environ.get("CABYS_SOURCE_URL", DEFAULT_SOURCE_URL),
-        help="CABYS catalog xlsx URL (default: the BCCR 'Cabys 2025' file)",
-    )
+    load.add_argument("--config-dir", help=CONFIG_DIR_HELP)
+    load.add_argument("--source-url", default=None, help=SOURCE_URL_HELP)
     check = commands.add_parser(
         "check-cabys", help="reload the CABYS catalog only if the source file changed"
     )
@@ -71,11 +91,8 @@ def main() -> None:
         default=os.environ.get("DATABASE_URL"),
         required="DATABASE_URL" not in os.environ,
     )
-    check.add_argument(
-        "--source-url",
-        default=os.environ.get("CABYS_SOURCE_URL", DEFAULT_SOURCE_URL),
-        help="CABYS catalog xlsx URL (default: the BCCR 'Cabys 2025' file)",
-    )
+    check.add_argument("--config-dir", help=CONFIG_DIR_HELP)
+    check.add_argument("--source-url", default=None, help=SOURCE_URL_HELP)
     args = parser.parse_args()
 
     migrate(args.database_url)
@@ -109,8 +126,9 @@ def main() -> None:
             {"vtex": WalmartCatalog(), "bloomreach": PriceSmartCatalog()},
         )
     elif args.command == "load-cabys":
+        source_url = resolve_source_url(args, parser)
         try:
-            result = load_cabys(args.database_url, UrllibHttpSource(), args.source_url)
+            result = load_cabys(args.database_url, UrllibHttpSource(), source_url)
         except CabysSourceError as error:
             raise SystemExit(f"load-cabys failed: {error}") from error
         print(
@@ -119,7 +137,8 @@ def main() -> None:
             f"version {result.sha256[:12]}."
         )
     elif args.command == "check-cabys":
-        result = check_cabys(args.database_url, UrllibHttpSource(), args.source_url)
+        source_url = resolve_source_url(args, parser)
+        result = check_cabys(args.database_url, UrllibHttpSource(), source_url)
         if result.problem is not None:
             raise SystemExit(f"check-cabys failed: {result.problem}")
         if result.load is None:
