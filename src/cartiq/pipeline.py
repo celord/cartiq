@@ -1,16 +1,111 @@
-from datetime import UTC, datetime
+import logging
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 
 import psycopg
+from psycopg.types.json import Json
 
+from cartiq.catalog import StoreCatalog
 from cartiq.mailbox import Mailbox
-from cartiq.parser import parse_invoice
+from cartiq.parser import NotAnInvoice, parse_invoice
+
+CATALOG_ADAPTERS = {"3102007223": "vtex", "3101231707": "bloomreach"}
+
+logger = logging.getLogger(__name__)
+
+
+def match_products(
+    database_url: str,
+    catalogs: Mapping[str, StoreCatalog],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Match eligible lines separately from ingestion; retry misses after a week."""
+    now = now or datetime.now(UTC)
+    with psycopg.connect(database_url) as conn:
+        lines = conn.execute(
+            """SELECT l.invoice_id, l.line_number, i.store_id, s.catalog_adapter,
+                      l.commercial_code_type, l.commercial_code
+               FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
+               JOIN store s ON s.id = i.store_id
+               LEFT JOIN product_match m USING (invoice_id, line_number)
+               WHERE m.invoice_id IS NULL
+                 AND (l.match_attempted_at IS NULL OR l.match_attempted_at <= %s)
+               ORDER BY l.invoice_id, l.line_number""",
+            (now - timedelta(days=7),),
+        ).fetchall()
+
+    for invoice_id, line_number, store_id, adapter_name, code_type, code in lines:
+        catalog = catalogs.get(adapter_name)
+        if catalog is None:
+            continue
+        try:
+            key = catalog.lookup_key(code_type, code)
+        except ValueError:
+            key = None
+        if key is None:
+            continue
+        with psycopg.connect(database_url) as conn:
+            product = conn.execute(
+                "SELECT id FROM catalog_product WHERE store_id = %s AND code = %s",
+                (store_id, key),
+            ).fetchone()
+            if product is None:
+                try:
+                    result = catalog.lookup(key)
+                except Exception:
+                    logger.warning("Catalog lookup failed for %s", key, exc_info=True)
+                    result = None
+                if result is not None:
+                    product = conn.execute(
+                        """INSERT INTO catalog_product
+                           (store_id, code, name, brand, size, url, latest_price, fetched_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                           ON CONFLICT (store_id, code) DO UPDATE SET
+                             name = EXCLUDED.name, brand = EXCLUDED.brand,
+                             size = EXCLUDED.size, url = EXCLUDED.url,
+                             latest_price = EXCLUDED.latest_price, fetched_at = EXCLUDED.fetched_at
+                           RETURNING id""",
+                        (
+                            store_id,
+                            key,
+                            result.name,
+                            result.brand,
+                            result.size,
+                            result.url,
+                            result.latest_price,
+                            now,
+                        ),
+                    ).fetchone()
+            conn.execute(
+                "UPDATE invoice_line SET match_attempted_at = %s WHERE invoice_id = %s AND line_number = %s",
+                (now, invoice_id, line_number),
+            )
+            if product is not None:
+                conn.execute(
+                    """INSERT INTO product_match
+                       (invoice_id, line_number, catalog_product_id, method, lookup_key, matched_at)
+                       VALUES (%s, %s, %s, 'code', %s, %s)
+                       ON CONFLICT (invoice_id, line_number) DO NOTHING""",
+                    (invoice_id, line_number, product[0], key, now),
+                )
 
 
 def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
     started = datetime.now(UTC)
     count = 0
+    errors: list[dict[str, str]] = []
     for message in mailbox.messages():
-        invoice = parse_invoice(message.xml)
+        try:
+            parsed = parse_invoice(message.xml)
+        except ValueError as error:
+            mailbox.add_label(message.id, "cartiq/error")
+            errors.append({"message_id": message.id, "error": str(error)})
+            continue
+        if isinstance(parsed, NotAnInvoice):
+            mailbox.add_label(message.id, "cartiq/processed")
+            continue
+        invoice = parsed
         with psycopg.connect(database_url) as conn:
             conn.execute(
                 """INSERT INTO store (id, name, catalog_adapter) VALUES (%s, %s, %s)
@@ -19,7 +114,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                 (
                     invoice.store_id,
                     invoice.store_name,
-                    "vtex" if invoice.store_id == "3102007223" else None,
+                    CATALOG_ADAPTERS.get(invoice.store_id),
                 ),
             )
             invoice_id = conn.execute(
@@ -27,7 +122,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                 INSERT INTO invoice (clave, owner, store_id, document_type,
                     numero_consecutivo, issued_at, currency, total, raw_xml,
                     gmail_message_id, gmail_link)
-                VALUES (%s, %s, %s, 'Factura', %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (clave) DO UPDATE SET owner = EXCLUDED.owner,
                     store_id = EXCLUDED.store_id, document_type = EXCLUDED.document_type,
                     numero_consecutivo = EXCLUDED.numero_consecutivo,
@@ -41,6 +136,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                     invoice.clave,
                     owner,
                     invoice.store_id,
+                    invoice.document_type,
                     invoice.number,
                     invoice.issued_at,
                     invoice.currency,
@@ -78,6 +174,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
         count += 1
     with psycopg.connect(database_url) as conn:
         conn.execute(
-            "INSERT INTO ingestion_run (started_at, finished_at, processed_count) VALUES (%s, %s, %s)",
-            (started, datetime.now(UTC), count),
+            """INSERT INTO ingestion_run (started_at, finished_at, processed_count,
+               error_count, errors) VALUES (%s, %s, %s, %s, %s)""",
+            (started, datetime.now(UTC), count, len(errors), Json(errors)),
         )

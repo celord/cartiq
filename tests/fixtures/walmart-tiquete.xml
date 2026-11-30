@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TiqueteElectronico xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/tiqueteElectronico">
+  <Clave>00000000000000000000000000000000000000000000000002</Clave>
+  <NumeroConsecutivo>00100001010000000002</NumeroConsecutivo>
+  <FechaEmision>2025-11-17T08:05:00</FechaEmision>
+  <Emisor><Nombre>Walmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3102007223</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>1234567890123</CodigoCABYS><CodigoComercial><Tipo>03</Tipo><Codigo>0123456789012</Codigo></CodigoComercial><Cantidad>1</Cantidad><UnidadMedida>Unid</UnidadMedida><Detalle>PAN FICTICIO</Detalle><PrecioUnitario>1500.00</PrecioUnitario><Impuesto><Tarifa>13</Tarifa><Monto>195.00</Monto></Impuesto><MontoTotalLinea>1695.00</MontoTotalLinea></LineaDetalle>
+    <LineaDetalle><NumeroLinea>2</NumeroLinea><CodigoCABYS>9876543210987</CodigoCABYS><CodigoComercial><Tipo>03</Tipo><Codigo>0987654321098</Codigo></CodigoComercial><Cantidad>1</Cantidad><UnidadMedida>Unid</UnidadMedida><Detalle>LECHE FICTICIA</Detalle><PrecioUnitario>900.00</PrecioUnitario><MontoTotalLinea>900.00</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1</TipoCambio></CodigoTipoMoneda><TotalComprobante>2595.00</TotalComprobante></ResumenFactura>
+</TiqueteElectronico>

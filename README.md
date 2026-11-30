@@ -12,6 +12,18 @@ PostgreSQL container using testcontainers, so Docker must be running. The
 Gmail API is faked in tests; no credentials are needed. Test XML under
 `tests/fixtures/` is synthetic; `samples/` is private and ignored.
 
+For a local, one-message ingestion pass without Gmail, run:
+
+```sh
+uv run cartiq ingest --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq \
+  --owner local --xml tests/fixtures/walmart-factura.xml --message-id synthetic-1
+```
+
+`DATABASE_URL` can be used instead of `--database-url`. The command applies
+the SQL migrations before ingesting. This development mode uses an in-memory
+mailbox: labels are not persisted to Gmail, and the message ID must be
+supplied by the caller.
+
 ## Gmail setup
 
 cartiq reads Invoice emails from one Gmail label per Store, as ynab_updater
@@ -73,8 +85,19 @@ Notes:
 - The config directory can be moved with `--config-dir` or the
   `CARTIQ_CONFIG_DIR` environment variable (useful for containers, which
   mount `~/.config/cartiq/` in).
-- `cartiq ingest --xml FILE --message-id ID --owner NAME` still ingests a
-  single local XML through an in-memory mailbox, for development without
-  Gmail; labels are not persisted and no config is read.
 - Never commit anything from `~/.config/cartiq/`; it lives outside the
   repository on purpose.
+
+## Product Matcher
+
+Run the Product Matcher (Walmart and PriceSmart) separately after ingestion:
+
+```sh
+uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+The matcher reuses cached products, leaves missing products and site errors
+unmatched, and retries those lines after one week. Requests to the store
+sites are spaced approximately one second apart. Walmart lines are resolved
+by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
+`pid`) through `getProductsByKeyword`.

@@ -20,9 +20,66 @@ ORIGINAL_CLAVE = b"0" * 48 + b"01"
 PROCESSED_QUERY = '-label:"cartiq/processed" -label:"cartiq/error"'
 
 
+def fixture(name: str) -> bytes:
+    return (Path(__file__).parent / "fixtures" / name).read_bytes()
+
+
 def invoice_xml(last_two: str) -> bytes:
     """A distinct synthetic Invoice whose Clave ends in *last_two*."""
     return FIXTURE.read_bytes().replace(ORIGINAL_CLAVE, b"0" * 48 + last_two.encode())
+
+
+def test_broken_xml_is_labelled_error_through_gmail(db):
+    service = make_service(
+        [
+            FakeEmail(
+                "msg-bad", ["Label_walmart"], [("broken.xml", fixture("broken.xml"))]
+            ),
+            FakeEmail("msg-ok", ["Label_walmart"], [("ok.xml", invoice_xml("02"))]),
+        ]
+    )
+    mailbox = GmailMailbox(service, store_labels=["facturas/walmart"])
+
+    ingest(db, mailbox, owner="dueno")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT gmail_message_id FROM invoice").fetchall() == [
+            ("msg-ok",)
+        ]
+        assert conn.execute(
+            "SELECT processed_count, error_count FROM ingestion_run"
+        ).fetchone() == (1, 1)
+    assert service.emails["msg-bad"].label_ids == ["Label_walmart", "Label_error"]
+    assert service.emails["msg-ok"].label_ids == ["Label_walmart", "Label_processed"]
+
+    ingest(db, mailbox, owner="dueno")  # Both labels now exclude their messages.
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT processed_count, error_count FROM ingestion_run ORDER BY id DESC LIMIT 1"
+        ).fetchone() == (0, 0)
+
+
+def test_mensaje_hacienda_is_processed_without_invoice(db):
+    service = make_service(
+        [
+            FakeEmail(
+                "msg-ack",
+                ["Label_walmart"],
+                [("mensaje.xml", fixture("mensaje-hacienda.xml"))],
+            )
+        ]
+    )
+    mailbox = GmailMailbox(service, store_labels=["facturas/walmart"])
+
+    ingest(db, mailbox, owner="dueno")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (0,)
+        assert conn.execute(
+            "SELECT processed_count, error_count FROM ingestion_run"
+        ).fetchone() == (0, 0)
+    assert service.emails["msg-ack"].label_ids == ["Label_walmart", "Label_processed"]
 
 
 def test_ingests_xml_attachments_and_labels_messages_processed(db):

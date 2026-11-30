@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MensajeHacienda xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/mensajeHacienda">
+  <Clave>00000000000000000000000000000000000000000000000001</Clave>
+  <NombreEmisor>Walmart Costa Rica</NombreEmisor>
+  <TipoIdentificacionEmisor>02</TipoIdentificacionEmisor>
+  <NumeroCedulaEmisor>3102007223</NumeroCedulaEmisor>
+  <NombreReceptor>Consumidor Ficticio</NombreReceptor>
+  <TipoIdentificacionReceptor>01</TipoIdentificacionReceptor>
+  <NumeroCedulaReceptor>000000000</NumeroCedulaReceptor>
+  <Mensaje>1</Mensaje>
+  <DetalleMensaje>Aceptado</DetalleMensaje>
+  <MontoTotalImpuesto>26.03210</MontoTotalImpuesto>
+  <TotalFactura>529.582</TotalFactura>
+  <CorreoElectronicoReceptor>ficticio@example.com</CorreoElectronicoReceptor>
+</MensajeHacienda>

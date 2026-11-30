@@ -10,6 +10,10 @@ from cartiq.mailbox import FakeMailbox, Message
 from cartiq.pipeline import ingest
 
 
+def fixture(name: str) -> bytes:
+    return (Path(__file__).parent / "fixtures" / name).read_bytes()
+
+
 def test_ingests_walmart_invoice_and_labels_message(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     mailbox = FakeMailbox([Message("message-1", xml)])
@@ -135,3 +139,121 @@ def test_invoice_replacement_is_atomic(db):
             "SELECT line_number FROM invoice_line ORDER BY line_number"
         ).fetchall() == [(1,), (2,)]
     assert mailbox.labels["message-2"] == set()
+
+
+def test_ingests_tiquete_root_like_a_factura(db):
+    mailbox = FakeMailbox([Message("message-1", fixture("walmart-tiquete.xml"))])
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        invoice = conn.execute(
+            "SELECT clave, document_type, issued_at, total FROM invoice"
+        ).fetchall()
+        lines = conn.execute(
+            "SELECT line_number, description, tax_rate, tax_amount, line_total"
+            " FROM invoice_line ORDER BY line_number"
+        ).fetchall()
+    assert invoice == [
+        (
+            "00000000000000000000000000000000000000000000000002",
+            "Tiquete",
+            datetime(2025, 11, 17, 8, 5, tzinfo=ZoneInfo("America/Costa_Rica")),
+            Decimal("2595.00"),
+        )
+    ]
+    assert lines == [
+        (1, "PAN FICTICIO", Decimal(13), Decimal("195.00"), Decimal("1695.00")),
+        (2, "LECHE FICTICIA", None, None, Decimal("900.00")),
+    ]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_pricesmart_item_prefix_and_offset_are_handled(db):
+    mailbox = FakeMailbox([Message("message-1", fixture("pricesmart-factura.xml"))])
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        store = conn.execute("SELECT id, name, catalog_adapter FROM store").fetchall()
+        issued_at = conn.execute("SELECT issued_at FROM invoice").fetchall()
+        lines = conn.execute(
+            "SELECT line_number, commercial_code_type, commercial_code, description"
+            " FROM invoice_line ORDER BY line_number"
+        ).fetchall()
+    assert store == [("3101231707", "PriceSmart Costa Rica", "bloomreach")]
+    # The -06:00 offset is normalized to America/Costa_Rica (the same instant).
+    assert issued_at == [
+        (datetime(2025, 11, 20, 18, 30, tzinfo=ZoneInfo("America/Costa_Rica")),)
+    ]
+    assert lines == [
+        (1, "01", "123456", "ARROZ JAZMIN FICTICIO"),
+        (2, "01", "654321", "ATUN EN AGUA FICTICIO"),
+    ]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_mensaje_hacienda_is_ignored(db):
+    mailbox = FakeMailbox([Message("message-1", fixture("mensaje-hacienda.xml"))])
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM store").fetchone() == (0,)
+        runs = conn.execute(
+            "SELECT processed_count, error_count FROM ingestion_run"
+        ).fetchall()
+    assert runs == [(0, 0)]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_unknown_issuer_is_stored_without_catalog_adapter(db):
+    mailbox = FakeMailbox([Message("message-1", fixture("unknown-issuer-factura.xml"))])
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT id, name, catalog_adapter FROM store"
+        ).fetchall() == [("3999888777", "Supermercado Desconocido S.A.", None)]
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (1,)
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_broken_xml_is_labelled_error_and_others_still_ingest(db):
+    mailbox = FakeMailbox(
+        [
+            Message("bad-1", fixture("broken.xml")),
+            Message("good-1", fixture("walmart-factura.xml")),
+        ]
+    )
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (1,)
+        processed, error_count, errors = conn.execute(
+            "SELECT processed_count, error_count, errors FROM ingestion_run"
+        ).fetchone()
+    assert (processed, error_count) == (1, 1)
+    assert [error["message_id"] for error in errors] == ["bad-1"]
+    assert errors[0]["error"]
+    assert mailbox.labels["bad-1"] == {"cartiq/error"}
+    assert mailbox.labels["good-1"] == {"cartiq/processed"}
+
+
+def test_removing_the_error_label_retries_the_email(db):
+    mailbox = FakeMailbox([Message("bad-1", fixture("broken.xml"))])
+    ingest(db, mailbox, owner="test-owner")
+
+    mailbox.labels["bad-1"] = set()  # The owner removes cartiq/error in Gmail.
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (0,)
+        runs = conn.execute(
+            "SELECT error_count FROM ingestion_run ORDER BY id"
+        ).fetchall()
+    assert runs == [(1,), (1,)]  # The message was fetched and attempted again.
+    assert mailbox.labels["bad-1"] == {"cartiq/error"}
