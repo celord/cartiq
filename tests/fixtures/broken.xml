@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/facturaElectronica">
+  <Clave>00000000000000000000000000000000000000000000000009</Clave>
+  <NumeroConsecutivo>0010000101000000

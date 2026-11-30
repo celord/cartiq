@@ -60,23 +60,23 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
     with psycopg.connect(db) as conn:
         assert conn.execute(
             "SELECT id, name, catalog_adapter FROM store"
-        ).fetchall() == [("3101231707", "Prismar de Costa Rica, S.A.", "bloomreach")]
+        ).fetchall() == [("3101231707", "PriceSmart Costa Rica", "bloomreach")]
 
     pricesmart = FakePriceSmartCatalog()
     walmart = FakeWalmartCatalog()
     catalogs = {"bloomreach": pricesmart, "vtex": walmart}
-    pricesmart.products["389596"] = CatalogProduct(
+    pricesmart.products["123456"] = CatalogProduct(
         name="Arroz Jazmín de prueba",
         brand="Member's Selection",
         size="9.07 kg",
         url="https://www.pricesmart.com/es-cr/producto/arroz-jazmin",
         latest_price=Decimal("9995.00"),
     )
-    pricesmart.products["112233"] = OSError("site unavailable")
+    pricesmart.products["654321"] = OSError("site unavailable")
     now = datetime(2026, 1, 1, tzinfo=UTC)
 
     match_products(db, catalogs, now=now)
-    assert pricesmart.lookups == ["389596", "112233"]
+    assert pricesmart.lookups == ["123456", "654321"]
     assert walmart.lookups == []
     with psycopg.connect(db) as conn:
         assert conn.execute("""
@@ -88,7 +88,7 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
             (
                 1,
                 "3101231707",
-                "389596",
+                "123456",
                 "Arroz Jazmín de prueba",
                 "Member's Selection",
                 "9.07 kg",
@@ -96,7 +96,7 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
                 Decimal("9995.00"),
                 now,
                 "code",
-                "389596",
+                "123456",
                 now,
             )
         ]
@@ -106,12 +106,12 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
 
     # The failed lookup is retried only once the line is due (>= 7 days).
     match_products(db, catalogs, now=now + timedelta(days=6))
-    assert pricesmart.lookups == ["389596", "112233"]
-    pricesmart.products["112233"] = CatalogProduct(
+    assert pricesmart.lookups == ["123456", "654321"]
+    pricesmart.products["654321"] = CatalogProduct(
         name="Atún de prueba", latest_price=Decimal("1550.00")
     )
     match_products(db, catalogs, now=now + timedelta(days=7))
-    assert pricesmart.lookups == ["389596", "112233", "112233"]
+    assert pricesmart.lookups == ["123456", "654321", "654321"]
     with psycopg.connect(db) as conn:
         assert conn.execute(
             "SELECT line_number FROM product_match ORDER BY line_number"
@@ -141,12 +141,12 @@ def test_one_run_matches_each_store_with_its_own_adapter(db):
     walmart.products[walmart_ean13("0987654321098")] = CatalogProduct(
         name="Fruta Walmart"
     )
-    pricesmart.products["389596"] = CatalogProduct(name="Arroz PriceSmart")
-    pricesmart.products["112233"] = CatalogProduct(name="Atún PriceSmart")
+    pricesmart.products["123456"] = CatalogProduct(name="Arroz PriceSmart")
+    pricesmart.products["654321"] = CatalogProduct(name="Atún PriceSmart")
 
     match_products(db, {"vtex": walmart, "bloomreach": pricesmart})
 
-    assert pricesmart.lookups == ["389596", "112233"]
+    assert pricesmart.lookups == ["123456", "654321"]
     assert walmart.lookups == [
         walmart_ean13("0123456789012"),
         walmart_ean13("0987654321098"),
@@ -427,7 +427,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
             requests.append(
                 (monotonic(), self.path, self.headers.get("User-Agent"), body)
             )
-            if body[0]["q"] == "112233":
+            if body[0]["q"] == "654321":
                 self.send_response(503)
                 self.end_headers()
                 return
@@ -442,7 +442,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
                             "fractionDigits": 2,
                         },
                         {
-                            "pid": "389596",
+                            "pid": "123456",
                             "title": "Arroz Jazmín Exacto",
                             "brand": "Member's Selection",
                             "slug": "arroz-jazmin-exacto",
@@ -481,7 +481,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
     )
     search = requests[0][3]
     assert isinstance(search, list) and len(search) == 1
-    assert search[0]["q"] == "389596"
+    assert search[0]["q"] == "123456"
     assert search[0]["search_type"] == "keyword"
     assert search[0]["account_id"] == "7024"
     assert search[0]["auth_key"] == "ev7libhybjg5h1d1"
@@ -501,7 +501,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
         ]
         assert conn.execute(
             "SELECT line_number, lookup_key FROM product_match"
-        ).fetchall() == [(1, "389596")]
+        ).fetchall() == [(1, "123456")]
         assert conn.execute(
             "SELECT match_attempted_at FROM invoice_line WHERE line_number = 2"
         ).fetchone() == (now,)
@@ -516,7 +516,7 @@ def test_bloomreach_inexact_hits_and_invalid_response_stay_unmatched(db):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             self.send_response(200)
             self.end_headers()
-            if body[0]["q"] == "389596":
+            if body[0]["q"] == "123456":
                 self.wfile.write(
                     json.dumps(
                         {
