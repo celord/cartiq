@@ -13,3 +13,5 @@
 **Product Matcher** — The component that finds Product Matches by querying a Store's website through its undocumented internal endpoints (e.g. Walmart CR's GraphQL).
 
 **Chat** — The conversational interface where the user asks questions about their purchases (v1: Telegram).
+
+**CABYS Category** — Hacienda's official classification of goods and services; every Invoice Line carries one, so purchases can be grouped by category even without a Product Match.
