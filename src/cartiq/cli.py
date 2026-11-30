@@ -5,7 +5,7 @@ from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL, CabysSourceError, check_cabys, load_cabys
 from cartiq.catalog import PriceSmartCatalog, WalmartCatalog
-from cartiq.config import config_dir, load_config, load_mcp_config
+from cartiq.config import config_dir, load_bot_config, load_config, load_mcp_config
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
@@ -85,7 +85,35 @@ def main() -> None:
     mcp.add_argument("--config-dir", help="directory holding config.toml and MCP token")
     mcp.add_argument("--host", default="127.0.0.1")
     mcp.add_argument("--port", type=int, default=8000)
+    bot = commands.add_parser("bot", help="run the Telegram long-polling bot")
+    bot.add_argument(
+        "--config-dir", help="directory holding config.toml and secret files"
+    )
     args = parser.parse_args()
+
+    if args.command == "bot":
+        import asyncio
+
+        from cartiq.bot import run_bot
+
+        try:
+            settings = load_bot_config(config_dir(args.config_dir))
+            secrets = [
+                path.read_text(encoding="utf-8").strip()
+                for path in (
+                    settings.telegram_token_file,
+                    settings.openrouter_key_file,
+                    settings.mcp_token_file,
+                )
+            ]
+            if not all(secrets):
+                raise ValueError("bot secret files must not be empty")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        # httpx logs URLs at INFO, including the Telegram bot token.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        asyncio.run(run_bot(settings, *secrets))
+        return
 
     if args.command == "mcp":
         import uvicorn
