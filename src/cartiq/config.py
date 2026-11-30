@@ -30,6 +30,12 @@ class Config:
     gmail: GmailSettings
 
 
+@dataclass(frozen=True)
+class MCPSettings:
+    owner: str
+    bearer_token_file: Path
+
+
 def config_dir(override: str | Path | None = None) -> Path:
     """Resolve the config directory: explicit override, then env, then XDG."""
     if override:
@@ -82,3 +88,23 @@ def load_config(directory: str | Path) -> Config:
 def _resolve(directory: Path, value: str) -> Path:
     path = Path(value).expanduser()
     return path if path.is_absolute() else directory / path
+
+
+def load_mcp_config(directory: str | Path) -> MCPSettings:
+    """Load only the settings needed by the MCP service, without Gmail secrets."""
+    directory = Path(directory).expanduser()
+    path = directory / "config.toml"
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    try:
+        owner = raw["owner"]
+        token_file = raw["mcp"]["bearer_token_file"]
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("owner must be a non-empty string")
+        if not isinstance(token_file, str) or not token_file.strip():
+            raise ValueError("mcp.bearer_token_file must be a non-empty path")
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"{path}: missing or invalid MCP setting: {error}") from error
+    return MCPSettings(
+        owner=owner.strip(), bearer_token_file=_resolve(directory, token_file)
+    )

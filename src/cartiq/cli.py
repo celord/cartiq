@@ -5,7 +5,7 @@ from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL, CabysSourceError, check_cabys, load_cabys
 from cartiq.catalog import PriceSmartCatalog, WalmartCatalog
-from cartiq.config import config_dir, load_config
+from cartiq.config import config_dir, load_config, load_mcp_config
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
@@ -76,7 +76,32 @@ def main() -> None:
         default=os.environ.get("CABYS_SOURCE_URL", DEFAULT_SOURCE_URL),
         help="CABYS catalog xlsx URL (default: the BCCR 'Cabys 2025' file)",
     )
+    mcp = commands.add_parser("mcp", help="serve the read-only MCP endpoint")
+    mcp.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
+    mcp.add_argument("--config-dir", help="directory holding config.toml and MCP token")
+    mcp.add_argument("--host", default="127.0.0.1")
+    mcp.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+
+    if args.command == "mcp":
+        import uvicorn
+
+        from cartiq.mcp import create_app
+
+        try:
+            settings = load_mcp_config(config_dir(args.config_dir))
+            token = settings.bearer_token_file.read_text(encoding="utf-8").strip()
+            app = create_app(
+                args.database_url, owner=settings.owner, bearer_token=token
+            )
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        uvicorn.run(app, host=args.host, port=args.port)
+        return
 
     migrate(args.database_url)
     if args.command == "ingest":
