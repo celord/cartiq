@@ -1,7 +1,11 @@
 import hashlib
+import subprocess
+import sys
 from datetime import UTC, datetime
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import psycopg
 import pytest
@@ -340,3 +344,80 @@ def test_a_catalog_revision_unflags_lines_whose_codes_arrived(db):
         assert conn.execute(
             "SELECT cabys_unknown FROM invoice_line ORDER BY line_number"
         ).fetchall() == [(False,), (False,)]
+
+
+def run_cli(command: str, db: str, url: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from cartiq.cli import main; main()",
+            command,
+            "--database-url",
+            db,
+            "--source-url",
+            url,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_load_and_check_commands_run_from_the_cli(db):
+    body = build_cabys_xlsx([CAFE, INSECTICIDA])
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append("GET")
+            self.send_response(200)
+            self.send_header("Last-Modified", LM1)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            requests.append("HEAD")
+            self.send_response(200)
+            self.send_header("Last-Modified", LM1)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/catalogo.xlsx"
+    try:
+        loaded = run_cli("load-cabys", db, url)
+        assert loaded.returncode == 0, loaded.stderr
+        assert "Loaded 2 CABYS codes" in loaded.stdout
+
+        checked = run_cli("check-cabys", db, url)
+        assert checked.returncode == 0, checked.stderr
+        assert "unchanged" in checked.stdout
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    # The check short-circuited on HEAD metadata: only the load downloaded.
+    assert requests == ["GET", "HEAD"]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM cabys_category").fetchone() == (18,)
+        assert conn.execute("SELECT ok, source_url FROM cabys_health").fetchone() == (
+            True,
+            url,
+        )
+
+
+def test_load_command_exits_with_a_message_when_the_source_is_broken(db):
+    result = run_cli("load-cabys", db, "http://127.0.0.1:1/catalogo.xlsx")
+
+    assert result.returncode == 1
+    assert "could not download" in result.stderr
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
