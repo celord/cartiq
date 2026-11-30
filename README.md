@@ -134,6 +134,24 @@ Store name substring. An omitted or empty query lists purchases. Results have
 at most 50 lines, with `has_more`, and preserve exact monetary values as
 strings alongside each Invoice's currency.
 
+`spending_summary` groups by `category`, `store`, or `month` and accepts the
+same optional date and Spanish keyword filters. `price_history` searches by a
+required Spanish keyword and optional Store. `get_invoice` returns the Invoice,
+its Gmail link and up to 50 lines. Each includes a `has_more` flag where
+applicable. `run_sql` accepts one SELECT and returns at most 50 rows; decimals
+are strings and bytea values are base64. It runs in a read-only transaction
+under the `cartiq_sql_reader` role, with owner-scoped row-level security and a
+one-second statement timeout. SQL functions and casts are restricted to a
+safe built-in allowlist; system schemas, locks, writes and multiple statements
+are not supported.
+
+Migration 022 creates the non-login reader role, so its migration user must
+have PostgreSQL `CREATEROLE` (or be a superuser) and own the application tables.
+It grants the role to the migration user; if MCP connects as a different user,
+an administrator must grant that user `cartiq_sql_reader` as well. Never grant
+the reader role access to additional sensitive tables, membership in other roles,
+or login/superuser/BYPASSRLS privileges.
+
 ## CABYS catalog
 
 Every Invoice Line carries a 13-digit CABYS code, so purchases can be grouped
