@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/facturaElectronica">
+  <Clave>00000000000000000000000000000000000000000000000004</Clave>
+  <NumeroConsecutivo>00100001010000000004</NumeroConsecutivo>
+  <FechaEmision>2025-11-18T12:00:00</FechaEmision>
+  <Emisor><Nombre>Supermercado Desconocido S.A.</Nombre><Identificacion><Tipo>02</Tipo><Numero>3999888777</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>1234567890123</CodigoCABYS><CodigoComercial><Tipo>01</Tipo><Codigo>999</Codigo></CodigoComercial><Cantidad>3</Cantidad><UnidadMedida>Unid</UnidadMedida><Detalle>CAFE FICTICIO</Detalle><PrecioUnitario>2000.00</PrecioUnitario><Impuesto><Tarifa>13</Tarifa><Monto>780.00</Monto></Impuesto><MontoTotalLinea>6780.00</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1</TipoCambio></CodigoTipoMoneda><TotalComprobante>6780.00</TotalComprobante></ResumenFactura>
+</FacturaElectronica>
