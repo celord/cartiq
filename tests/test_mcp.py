@@ -101,9 +101,11 @@ def test_optional_query_with_inclusive_dates_and_store_filter(db):
     async def run():
         async with client(db) as session:
             tools = await session.list_tools()
-            assert [tool.name for tool in tools.tools] == ["search_purchases"]
-            assert tools.tools[0].annotations.readOnlyHint is True
-            schema = tools.tools[0].inputSchema
+            search = next(
+                tool for tool in tools.tools if tool.name == "search_purchases"
+            )
+            assert search.annotations.readOnlyHint is True
+            schema = search.inputSchema
             assert {"query", "from", "to", "store"} <= set(schema["properties"])
             assert not schema.get("required")
             result = await session.call_tool(
@@ -117,6 +119,214 @@ def test_optional_query_with_inclusive_dates_and_store_filter(db):
             assert {p["store"] for p in purchases} == {"Walmart Costa Rica"}
             result = await session.call_tool("search_purchases", {"from": "2025-11-17"})
             assert len(json.loads(result.content[0].text)["purchases"]) == 2
+
+    anyio.run(run)
+
+
+def test_spending_summary_groups_filtered_owner_lines(db):
+    fixtures = Path(__file__).parent / "fixtures"
+    ingest(
+        db,
+        FakeMailbox([Message("w", (fixtures / "walmart-factura.xml").read_bytes())]),
+        owner="test-owner",
+    )
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "spending_summary",
+                {
+                    "group_by": "store",
+                    "query": "arroz",
+                    "from": "2025-11-16",
+                    "to": "2025-11-16",
+                },
+            )
+            assert not result.isError
+            assert json.loads(result.content[0].text) == {
+                "groups": [
+                    {
+                        "group": "Walmart Costa Rica",
+                        "total": "226.27900",
+                        "currency": "CRC",
+                    }
+                ],
+                "has_more": False,
+            }
+
+    anyio.run(run)
+
+
+def test_spending_summary_category_and_month_respect_owner(db):
+    body = build_cabys_xlsx(
+        [("1234567890123", "Cereales", "1%"), ("9876543210987", "Frutas", "13%")]
+    )
+    load_cabys(
+        db,
+        FakeHttpSource(get_response=HttpResponse(200, {}, body)),
+        "https://example.test",
+    )
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("w", xml)]), owner="test-owner")
+    other = xml.replace(
+        b"00000000000000000000000000000000000000000000000001",
+        b"00000000000000000000000000000000000000000000000002",
+    )
+    ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "spending_summary", {"group_by": "category"}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["groups"] == [
+                {"group": "Cereales", "total": "226.27900", "currency": "CRC"},
+                {"group": "Frutas", "total": "303.303", "currency": "CRC"},
+            ]
+            result = await session.call_tool("spending_summary", {"group_by": "month"})
+            assert json.loads(result.content[0].text)["groups"] == [
+                {"group": "2025-11", "total": "529.58200", "currency": "CRC"}
+            ]
+            result = await session.call_tool(
+                "spending_summary", {"group_by": "invalid"}
+            )
+            assert result.isError
+
+    anyio.run(run)
+
+
+def test_price_history_finds_purchases_with_spanish_keywords_and_store(db):
+    fixtures = Path(__file__).parent / "fixtures"
+    ingest(
+        db,
+        FakeMailbox([Message("w", (fixtures / "walmart-factura.xml").read_bytes())]),
+        owner="test-owner",
+    )
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "price_history", {"query": "arroz", "store": "walmart"}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data["purchases"]) == 1
+            assert data["purchases"][0]["unit_price"] == "100.12345"
+            assert data["purchases"][0]["currency"] == "CRC"
+            assert not data["has_more"]
+            result = await session.call_tool(
+                "price_history", {"query": "arroz", "store": "pricesmart"}
+            )
+            assert json.loads(result.content[0].text)["purchases"] == []
+
+    anyio.run(run)
+
+
+def test_get_invoice_returns_lines_and_link_only_for_owner(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("message-1", xml)]), owner="test-owner")
+    other = xml.replace(
+        b"00000000000000000000000000000000000000000000000001",
+        b"00000000000000000000000000000000000000000000000002",
+    )
+    ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "get_invoice",
+                {"clave": "00000000000000000000000000000000000000000000000001"},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["invoice"]["total"] == "529.582"
+            assert "message-1" in data["invoice"]["gmail_link"]
+            assert len(data["invoice"]["lines"]) == 2
+            assert data["invoice"]["lines"][0]["unit_price"] == "100.12345"
+            result = await session.call_tool(
+                "get_invoice",
+                {"clave": "00000000000000000000000000000000000000000000000002"},
+            )
+            assert json.loads(result.content[0].text)["invoice"] is None
+
+    anyio.run(run)
+
+
+def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("w", xml)]), owner="test-owner")
+    other = xml.replace(
+        b"00000000000000000000000000000000000000000000000001",
+        b"00000000000000000000000000000000000000000000000002",
+    )
+    ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
+    catalog = FakeWalmartCatalog()
+    catalog.products[walmart_ean13("0123456789012")] = CatalogProduct(name="Arroz")
+    match_products(db, {"vtex": catalog})
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "run_sql", {"select": "SELECT current_user AS role"}
+            )
+            assert json.loads(result.content[0].text)["rows"] == [
+                {"role": "cartiq_sql_reader"}
+            ]
+            result = await session.call_tool(
+                "run_sql", {"select": "SELECT owner FROM invoice"}
+            )
+            assert not result.isError
+            assert json.loads(result.content[0].text)["rows"] == [
+                {"owner": "test-owner"}
+            ]
+            for table in ("invoice_line", "product_match"):
+                result = await session.call_tool(
+                    "run_sql", {"select": f"SELECT * FROM {table}"}
+                )
+                assert not result.isError
+                assert len(json.loads(result.content[0].text)["rows"]) == (
+                    2 if table == "invoice_line" else 1
+                )
+            result = await session.call_tool(
+                "run_sql",
+                {
+                    "select": "WITH mine AS (SELECT * FROM invoice) SELECT count(*) AS n FROM mine"
+                },
+            )
+            assert json.loads(result.content[0].text)["rows"] == [{"n": 1}]
+            result = await session.call_tool(
+                "run_sql",
+                {"select": "SELECT * FROM invoice WHERE owner = 'other-owner'"},
+            )
+            assert json.loads(result.content[0].text)["rows"] == []
+            for statement in (
+                "DELETE FROM invoice",
+                "CREATE TABLE evil (x int)",
+                "SELECT 1; DELETE FROM invoice",
+                "WITH x AS (DELETE FROM invoice RETURNING *) SELECT * FROM x",
+                "SELECT set_config('cartiq.owner', 'other-owner', true)",
+                "SELECT set_config('role', 'none', true)",
+                "SELECT set_config('statement_timeout', '0', true)",
+                "SELECT * FROM ingestion_run",
+                "SELECT * FROM pg_catalog.pg_class",
+                "SELECT pg_catalog.pg_read_file('/etc/passwd')",
+            ):
+                result = await session.call_tool("run_sql", {"select": statement})
+                assert result.isError, statement
+            result = await session.call_tool(
+                "run_sql", {"select": "SELECT pg_sleep(3)"}
+            )
+            assert result.isError
+            assert "statement timeout" in result.content[0].text
+            result = await session.call_tool(
+                "run_sql", {"select": "SELECT generate_series(1, 100) AS n"}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data["rows"]) == 50
+            assert data["has_more"] is True
 
     anyio.run(run)
 
