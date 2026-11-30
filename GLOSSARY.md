@@ -1,8 +1,8 @@
 # Glossary
 
-**Invoice** — A Costa Rican *Factura Electrónica* received by email from a Store, recording one purchase.
+**Invoice** — A Costa Rican electronic receipt (*Factura Electrónica* or *Tiquete Electrónico*) received by email from a Store, recording one purchase.
 
-**Invoice Line** — One purchased item on an Invoice, with its often cryptic description, quantity and price.
+**Invoice Line** — One purchased item on an Invoice, with its often cryptic description, the Store's commercial code, quantity and price.
 
 **Store** — A retailer that issues Invoices (v1: Walmart Costa Rica, PriceSmart Costa Rica).
 
