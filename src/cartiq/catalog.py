@@ -143,7 +143,7 @@ class PriceSmartCatalog:
                 "url": f"{self.base_url}/es-cr/busqueda",
                 "ref_url": f"{self.base_url}/es-CR",
                 "view_id": "CR",
-                "fl": "pid,title,brand,slug,currency,price_CR,fractionDigits",
+                "fl": "pid,title,brand,currency,price_CR,fractionDigits",
             }
         ]
         request = Request(
@@ -165,11 +165,12 @@ class PriceSmartCatalog:
                 continue
             price = doc.get("price_CR")
             fraction_digits = int(doc.get("fractionDigits", 2))
-            slug = doc.get("slug")
             return CatalogProduct(
                 name=doc["title"],
                 brand=doc.get("brand"),
-                url=f"{self.base_url}/es-cr/producto/{slug}" if slug else None,
+                # The site's product-page URL pattern is not derivable from
+                # the API doc and SSR returns 500 to anonymous clients, so
+                # no URL is stored rather than a fabricated one.
                 latest_price=(
                     Decimal(str(price)).scaleb(-fraction_digits)
                     if price is not None

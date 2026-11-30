@@ -445,7 +445,6 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
                             "pid": "123456",
                             "title": "Arroz Jazmín Exacto",
                             "brand": "Member's Selection",
-                            "slug": "arroz-jazmin-exacto",
                             "currency": "CRC",
                             "price_CR": 999500,
                             "fractionDigits": 2,
@@ -495,7 +494,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
                 "Arroz Jazmín Exacto",
                 "Member's Selection",
                 None,
-                f"http://127.0.0.1:{server.server_port}/es-cr/producto/arroz-jazmin-exacto",
+                None,
                 Decimal("9995.00"),
             )
         ]
