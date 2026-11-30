@@ -1,0 +1,180 @@
+import hashlib
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import psycopg
+import pytest
+from cabys_xlsx import build_cabys_xlsx
+
+from cartiq.cabys import CabysSourceError, load_cabys
+from cartiq.http import FakeHttpSource, HttpError, HttpResponse
+
+URL = "https://bccr.example.invalid/catalogo-de-bienes-servicios-1.xlsx"
+LM1 = "Tue, 01 Apr 2025 12:00:00 GMT"
+LM2 = "Sat, 06 Jun 2026 03:04:05 GMT"
+LM3 = "Mon, 01 Jun 2026 00:00:00 GMT"
+FIRST_LOAD = datetime(2026, 1, 1, tzinfo=UTC)
+SECOND_LOAD = datetime(2026, 2, 1, tzinfo=UTC)
+THIRD_LOAD = datetime(2026, 3, 1, tzinfo=UTC)
+
+CAFE = ("2391102010200", "Café tostado, sin descafeinar, molido", "1%")
+CAFE_RENAMED = ("2391102010200", "Café tostado molido", "1%")
+INSECTICIDA = ("3466100019900", "Insecticida en pastilla", 0.13)
+INSECTICIDA_RENAMED = ("3466100019900", "Insecticida en pastilla o vela", 0.13)
+
+
+def responded(body: bytes, last_modified: str = LM1) -> HttpResponse:
+    return HttpResponse(
+        200,
+        {"Last-Modified": last_modified, "Content-Length": str(len(body))},
+        body,
+    )
+
+
+def head_only(body: bytes, last_modified: str = LM1) -> HttpResponse:
+    return HttpResponse(
+        200, {"Last-Modified": last_modified, "Content-Length": str(len(body))}
+    )
+
+
+def test_load_cabys_upserts_codes_hierarchy_and_version_stamp(db):
+    body = build_cabys_xlsx([CAFE, INSECTICIDA])
+    source = FakeHttpSource(get_response=responded(body))
+
+    result = load_cabys(db, source, URL, now=FIRST_LOAD)
+
+    assert result.sha256 == hashlib.sha256(body).hexdigest()
+    assert (result.codes, result.nodes) == (2, 18)
+    assert (result.added, result.changed, result.retired) == (18, 0, 0)
+    assert source.calls == [("GET", URL)]
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            """SELECT code, description, tax, parent_code, retired
+               FROM cabys_category
+               WHERE code IN ('2', '23911020102', '2391102010200', '3466100019900')
+               ORDER BY code"""
+        ).fetchall() == [
+            ("2", "Nivel 1 2", None, None, False),
+            ("23911020102", "Nivel 8 23911020102", None, "239110201", False),
+            (
+                "2391102010200",
+                "Café tostado, sin descafeinar, molido",
+                Decimal("0.01"),
+                "23911020102",
+                False,
+            ),
+            (
+                "3466100019900",
+                "Insecticida en pastilla",
+                Decimal("0.13"),
+                "34661000199",
+                False,
+            ),
+        ]
+        assert conn.execute("SELECT count(*) FROM cabys_category").fetchone() == (18,)
+        assert conn.execute(
+            "SELECT sha256, last_modified, size_bytes, loaded_at FROM cabys_version"
+        ).fetchone() == (hashlib.sha256(body).hexdigest(), LM1, len(body), FIRST_LOAD)
+        assert conn.execute(
+            "SELECT ok, problem, source_url FROM cabys_health"
+        ).fetchone() == (True, None, URL)
+
+
+def test_reloading_retires_missing_codes_never_deletes_and_revives_returns(db):
+    first = build_cabys_xlsx([CAFE, INSECTICIDA])
+    load_cabys(db, FakeHttpSource(get_response=responded(first)), URL, now=FIRST_LOAD)
+
+    second = build_cabys_xlsx([INSECTICIDA_RENAMED])
+    result = load_cabys(
+        db, FakeHttpSource(get_response=responded(second, LM2)), URL, now=SECOND_LOAD
+    )
+
+    # The whole café subtree (leaf + 8 ancestors) is gone from the new file.
+    assert (result.added, result.changed, result.retired) == (0, 1, 9)
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM cabys_category WHERE retired"
+        ).fetchone() == (9,)
+        assert conn.execute(
+            "SELECT retired FROM cabys_category WHERE code = '2391102010200'"
+        ).fetchone() == (True,)
+        assert conn.execute(
+            "SELECT description FROM cabys_category WHERE code = '3466100019900'"
+        ).fetchone() == ("Insecticida en pastilla o vela",)
+        assert conn.execute("SELECT count(*) FROM cabys_category").fetchone() == (18,)
+        assert conn.execute(
+            "SELECT sha256, loaded_at FROM cabys_version"
+        ).fetchone() == (hashlib.sha256(second).hexdigest(), SECOND_LOAD)
+
+    third = build_cabys_xlsx([CAFE, INSECTICIDA_RENAMED])
+    result = load_cabys(
+        db, FakeHttpSource(get_response=responded(third, LM3)), URL, now=THIRD_LOAD
+    )
+
+    assert (result.added, result.changed, result.retired) == (0, 9, 0)
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM cabys_category WHERE retired"
+        ).fetchone() == (0,)
+        assert conn.execute(
+            "SELECT description FROM cabys_category WHERE code = '2391102010200'"
+        ).fetchone() == ("Café tostado, sin descafeinar, molido",)
+
+
+def test_unreachable_source_is_recorded_as_a_health_problem(db):
+    source = FakeHttpSource(get_response=HttpError("connection refused"))
+
+    with pytest.raises(CabysSourceError, match="connection refused"):
+        load_cabys(db, source, URL, now=FIRST_LOAD)
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok, problem FROM cabys_health").fetchone() == (
+            False,
+            f"could not download {URL}: connection refused",
+        )
+        assert conn.execute("SELECT count(*) FROM cabys_version").fetchone() == (0,)
+
+
+def test_http_error_status_is_recorded_as_a_health_problem(db):
+    source = FakeHttpSource(get_response=HttpResponse(404, {}, b"not found"))
+
+    with pytest.raises(CabysSourceError, match="HTTP 404"):
+        load_cabys(db, source, URL, now=FIRST_LOAD)
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)
+
+
+def test_non_xlsx_content_is_recorded_as_a_health_problem(db):
+    html = b"<html><body>Moved</body></html>"
+    source = FakeHttpSource(get_response=responded(html))
+
+    with pytest.raises(CabysSourceError, match="not an xlsx"):
+        load_cabys(db, source, URL, now=FIRST_LOAD)
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok, problem FROM cabys_health").fetchone() == (
+            False,
+            f"{URL} is not an xlsx file",
+        )
+        assert conn.execute("SELECT count(*) FROM cabys_category").fetchone() == (0,)
+
+
+def test_an_empty_catalog_sheet_refuses_to_retire_everything(db):
+    good = build_cabys_xlsx([CAFE])
+    load_cabys(db, FakeHttpSource(get_response=responded(good)), URL, now=FIRST_LOAD)
+    empty = build_cabys_xlsx([])
+
+    with pytest.raises(CabysSourceError, match="no catalog rows"):
+        load_cabys(
+            db, FakeHttpSource(get_response=responded(empty, LM2)), URL, now=SECOND_LOAD
+        )
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM cabys_category WHERE NOT retired"
+        ).fetchone() == (9,)
+        assert conn.execute(
+            "SELECT sha256, loaded_at FROM cabys_version"
+        ).fetchone() == (hashlib.sha256(good).hexdigest(), FIRST_LOAD)
+        assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (False,)

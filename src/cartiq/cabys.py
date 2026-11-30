@@ -6,13 +6,18 @@ first row is empty and whose second row is the header; every data row is one
 hierarchy is therefore a prefix tree with level code lengths 1,2,3,4,5,7,9,11,13.
 """
 
+import hashlib
 import io
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
+import psycopg
 from openpyxl import load_workbook
+
+from cartiq.http import HttpError, HttpResponse, HttpSource
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +49,17 @@ class CabysDiff:
     added: list[str]
     changed: list[str]
     retired: list[str]
+
+
+@dataclass(frozen=True)
+class CabysLoadResult:
+    sha256: str
+    codes: int
+    nodes: int
+    added: int
+    changed: int
+    retired: int
+    unflagged_lines: int
 
 
 def normalize_tax(value: object) -> Decimal | None:
@@ -113,6 +129,154 @@ def diff_cabys(
         code for code, state in existing.items() if code not in current and not state[2]
     )
     return CabysDiff(added, changed, retired)
+
+
+def load_cabys(
+    database_url: str,
+    source: HttpSource,
+    url: str = DEFAULT_SOURCE_URL,
+    *,
+    now: datetime | None = None,
+) -> CabysLoadResult:
+    """Download the catalog xlsx and upsert codes, hierarchy and stamp atomically.
+
+    Codes missing from the file are marked retired, never deleted. Failures are
+    recorded as a CABYS health problem and raised as CabysSourceError.
+    """
+    response = _download(database_url, source, url)
+    return _store(database_url, url, response, now=now)
+
+
+def _download(database_url: str, source: HttpSource, url: str) -> HttpResponse:
+    try:
+        response = source.get(url)
+    except HttpError as error:
+        problem = _record_problem(
+            database_url, url, f"could not download {url}: {error}"
+        )
+        raise CabysSourceError(problem) from error
+    if response.status != 200:
+        problem = _record_problem(
+            database_url, url, f"{url} returned HTTP {response.status}"
+        )
+        raise CabysSourceError(problem)
+    if not response.body.startswith(b"PK"):
+        problem = _record_problem(database_url, url, f"{url} is not an xlsx file")
+        raise CabysSourceError(problem)
+    return response
+
+
+def _store(
+    database_url: str,
+    url: str,
+    response: HttpResponse,
+    *,
+    now: datetime | None = None,
+) -> CabysLoadResult:
+    now = now or datetime.now(UTC)
+    data = response.body
+    sha256 = hashlib.sha256(data).hexdigest()
+    try:
+        nodes = parse_cabys_workbook(data)
+    except CabysSourceError as error:
+        raise CabysSourceError(
+            _record_problem(database_url, url, str(error))
+        ) from error
+    with psycopg.connect(database_url) as conn, conn.transaction():
+        existing = {
+            code: (description, tax, retired)
+            for code, description, tax, retired in conn.execute(
+                "SELECT code, description, tax, retired FROM cabys_category"
+            )
+        }
+        diff = diff_cabys(existing, nodes)
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                """INSERT INTO cabys_category (code, description, tax, parent_code, retired)
+                   VALUES (%s, %s, %s, %s, false)
+                   ON CONFLICT (code) DO UPDATE SET description = EXCLUDED.description,
+                     tax = EXCLUDED.tax, parent_code = EXCLUDED.parent_code,
+                     retired = false""",
+                [
+                    (node.code, node.description, node.tax, node.parent_code)
+                    for node in nodes
+                ],
+            )
+        if diff.retired:
+            conn.execute(
+                "UPDATE cabys_category SET retired = true WHERE code = ANY(%s)",
+                (diff.retired,),
+            )
+        conn.execute(
+            """INSERT INTO cabys_version (id, sha256, last_modified, size_bytes, loaded_at)
+               VALUES (1, %s, %s, %s, %s)
+               ON CONFLICT (id) DO UPDATE SET sha256 = EXCLUDED.sha256,
+                 last_modified = EXCLUDED.last_modified, size_bytes = EXCLUDED.size_bytes,
+                 loaded_at = EXCLUDED.loaded_at""",
+            (sha256, response.header("Last-Modified"), len(data), now),
+        )
+        unflagged = conn.execute(
+            """UPDATE invoice_line SET cabys_unknown = false
+               WHERE cabys_unknown
+                 AND cabys_code IN (SELECT code FROM cabys_category)"""
+        ).rowcount
+        conn.execute(
+            """INSERT INTO cabys_health (id, ok, problem, source_url, checked_at)
+               VALUES (1, true, NULL, %s, %s)
+               ON CONFLICT (id) DO UPDATE SET ok = true, problem = NULL,
+                 source_url = EXCLUDED.source_url, checked_at = EXCLUDED.checked_at""",
+            (url, now),
+        )
+    _log_diff(diff)
+    leaves = sum(1 for node in nodes if len(node.code) == LEVEL_LENGTHS[-1])
+    logger.info(
+        "Loaded %s CABYS codes (%s categories) from %s", leaves, len(nodes), url
+    )
+    return CabysLoadResult(
+        sha256,
+        leaves,
+        len(nodes),
+        len(diff.added),
+        len(diff.changed),
+        len(diff.retired),
+        unflagged,
+    )
+
+
+def _record_problem(database_url: str, url: str, problem: str) -> str:
+    logger.error("CABYS: %s", problem)
+    _record_health(database_url, url, problem)
+    return problem
+
+
+def _record_health(database_url: str, url: str, problem: str | None) -> None:
+    with psycopg.connect(database_url) as conn:
+        conn.execute(
+            """INSERT INTO cabys_health (id, ok, problem, source_url, checked_at)
+               VALUES (1, %s, %s, %s, %s)
+               ON CONFLICT (id) DO UPDATE SET ok = EXCLUDED.ok,
+                 problem = EXCLUDED.problem, source_url = EXCLUDED.source_url,
+                 checked_at = EXCLUDED.checked_at""",
+            (problem is None, problem, url, datetime.now(UTC)),
+        )
+
+
+def _log_diff(diff: CabysDiff) -> None:
+    for label, codes in (
+        ("added", diff.added),
+        ("changed", diff.changed),
+        ("retired", diff.retired),
+    ):
+        if not codes:
+            continue
+        shown = ", ".join(codes[:LOGGED_CODES])
+        more = (
+            f" … and {len(codes) - LOGGED_CODES} more"
+            if len(codes) > LOGGED_CODES
+            else ""
+        )
+        logger.info("CABYS codes %s (%s): %s%s", label, len(codes), shown, more)
+        logger.debug("CABYS codes %s: %s", label, ", ".join(codes))
 
 
 def _catalog_columns(header: Sequence[object] | None) -> dict[object, int]:
