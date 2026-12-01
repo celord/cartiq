@@ -15,6 +15,20 @@ services:
       timeout: 5s
       retries: 10
 
+  worker:
+    profiles: ["worker"]
+    build: .
+    command: ["cartiq", "worker"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://cartiq:cartiq@postgres:5432/cartiq
+      CARTIQ_CONFIG_DIR: /config/cartiq
+    volumes:
+      - ${CARTIQ_CONFIG_DIR:-${HOME}/.config/cartiq}:/config/cartiq
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   mcp:
     profiles: ["mcp", "bot"]
     build: .

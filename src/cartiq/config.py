@@ -78,7 +78,7 @@ def load_config(directory: str | Path) -> Config:
         owner = str(raw["owner"]).strip()
         labels = raw.get("store_labels", [])
         if not isinstance(labels, list):
-            raise ValueError(f"{path}: 'store_labels' must be a list")
+            raise TypeError("'store_labels' must be a list")
         store_labels = [str(label).strip() for label in labels]
     except KeyError as error:
         raise ValueError(f"{path}: missing required key {error}") from error

@@ -96,11 +96,24 @@ Run the Product Matcher (Walmart and PriceSmart) separately after ingestion:
 uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
 ```
 
-The matcher reuses cached products, leaves missing products and site errors
-unmatched, and retries those lines after one week. Requests to the store
+The matcher reuses cached products and leaves missing products and site errors
+unmatched. Missing products are retried after one week; site errors are retried
+on the next pass. Requests to the store
 sites are spaced approximately one second apart. Walmart lines are resolved
 by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
 `pid`) through `getProductsByKeyword`.
+
+## Worker
+
+After completing Gmail setup and the first OAuth run on the host, start the
+worker with `docker compose --profile worker up --build -d`. It applies
+migrations at startup, ingests and matches every 30 minutes, retries unmatched
+products weekly, and checks CABYS monthly or after ingestion finds an unknown
+code. Failures are logged and retried on a subsequent run; inspect them with
+`docker compose logs worker`. The worker mounts the config directory writable
+because Gmail tokens are refreshed there. Secret paths must be accessible
+inside that mount. Without a `[gmail]` section, matching and CABYS checks still
+run, but ingestion is disabled.
 
 ## MCP search service
 
@@ -198,8 +211,8 @@ BCCR xlsx once after setting up:
 uv run cartiq load-cabys --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
 ```
 
-The command downloads `cabys.source_url` (default: the BCCR "Cabys 2025"
-workbook; override with `--source-url` or `CABYS_SOURCE_URL`), parses the
+The command downloads `cabys.source_url` from `config.toml` (default: the BCCR
+"Cabys 2025" workbook; override with `--source-url` or `CABYS_SOURCE_URL`), parses the
 `Catálogo` sheet (header on row 2), normalizes the messy tax column (`13%` →
 0.13, `Exento` → 0, `na` → NULL), and upserts the codes and their prefix
 hierarchy (level code lengths 1, 2, 3, 4, 5, 7, 9, 11, 13) in one transaction.
@@ -210,8 +223,8 @@ retired codes, and clears the `cabys_unknown` flag from Invoice Lines whose
 codes arrived. Invoice Lines with codes missing from the catalog are stored
 anyway, flagged with `cabys_unknown = true`.
 
-BCCR silently revises the same file in place, so check for updates regularly
-(a later ticket schedules this monthly):
+BCCR silently revises the same file in place. The worker checks monthly and
+when unknown codes arrive; to check manually:
 
 ```sh
 uv run cartiq check-cabys --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
@@ -229,8 +242,9 @@ BCCR announces new CABYS versions as news communiqués; the current file is
 linked from CP-BCCR-015-2025:
 <https://www.bccr.fi.cr/cr/es/noticias/listado-de-noticias/2025/actualizacion-del-catalogo-de-bienes-y-servicios-cabys-2025.html>.
 When Hacienda publishes a new version, look for an "Actualización del catálogo
-de bienes y servicios (CABYS)" announcement in BCCR's news list, and point
-`--source-url`/`CABYS_SOURCE_URL` at the new `.xlsx`. Note that the file URL
+de bienes y servicios (CABYS)" announcement in BCCR's news list, and set
+`[cabys] source_url` in `config.toml` to the new `.xlsx`. Restart the worker
+after changing its config. Note that the file URL
 embeds its publication date (`2025-04-01-…`) while its content is revised in
 place, and BCCR has moved URLs before — if `check-cabys` reports a broken
 source, find the new announcement and update the URL. Hacienda's public API
