@@ -35,6 +35,24 @@ class Config:
     cabys_source_url: str = DEFAULT_SOURCE_URL
 
 
+@dataclass(frozen=True)
+class MCPSettings:
+    owner: str
+    bearer_token_file: Path
+
+
+@dataclass(frozen=True)
+class BotSettings:
+    allowed_user_ids: frozenset[int]
+    telegram_token_file: Path
+    openrouter_key_file: Path
+    mcp_token_file: Path
+    mcp_url: str
+    base_url: str
+    model: str
+    max_tokens: int
+
+
 def config_dir(override: str | Path | None = None) -> Path:
     """Resolve the config directory: explicit override, then env, then XDG."""
     if override:
@@ -112,3 +130,70 @@ def _parse_cabys_source_url(raw: dict, path: Path) -> str:
 def _resolve(directory: Path, value: str) -> Path:
     path = Path(value).expanduser()
     return path if path.is_absolute() else directory / path
+
+
+def load_mcp_config(directory: str | Path) -> MCPSettings:
+    """Load only the settings needed by the MCP service, without Gmail secrets."""
+    directory = Path(directory).expanduser()
+    path = directory / "config.toml"
+    with path.open("rb") as handle:
+        raw = tomllib.load(handle)
+    try:
+        owner = raw["owner"]
+        token_file = raw["mcp"]["bearer_token_file"]
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("owner must be a non-empty string")
+        if not isinstance(token_file, str) or not token_file.strip():
+            raise ValueError("mcp.bearer_token_file must be a non-empty path")
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"{path}: missing or invalid MCP setting: {error}") from error
+    return MCPSettings(
+        owner=owner.strip(), bearer_token_file=_resolve(directory, token_file)
+    )
+
+
+def load_bot_config(directory: str | Path) -> BotSettings:
+    directory = Path(directory).expanduser()
+    with (directory / "config.toml").open("rb") as handle:
+        raw = tomllib.load(handle)
+    try:
+        telegram = raw["telegram"]
+        mcp = raw["mcp"]
+        llm = raw.get("llm", {})
+        allowed = telegram["allowed_user_ids"]
+        if (
+            not isinstance(allowed, list)
+            or not allowed
+            or any(type(i) is not int or i <= 0 for i in allowed)
+        ):
+            raise ValueError(
+                "telegram.allowed_user_ids must be a non-empty list of positive integers"
+            )
+        token = telegram.get("token_file", "telegram-token")
+        key = llm.get("key_file", "openrouter.key")
+        mcp_token = mcp["bearer_token_file"]
+        url = os.environ.get(
+            "CARTIQ_MCP_URL", mcp.get("url", "http://127.0.0.1:8000/mcp")
+        )
+        base_url = llm.get("base_url", "https://openrouter.ai/api/v1")
+        model = llm.get("model", "qwen/qwen3.8-27b")
+        max_tokens = llm.get("max_tokens", 1024)
+        if any(
+            not isinstance(value, str) or not value.strip()
+            for value in (token, key, mcp_token, url, base_url, model)
+        ):
+            raise ValueError("bot paths, URLs and model must be non-empty strings")
+        if type(max_tokens) is not int or max_tokens <= 0:
+            raise ValueError("llm.max_tokens must be a positive integer")
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"missing or invalid bot setting: {error}") from error
+    return BotSettings(
+        frozenset(allowed),
+        _resolve(directory, token),
+        _resolve(directory, key),
+        _resolve(directory, mcp_token),
+        url,
+        base_url,
+        model,
+        max_tokens,
+    )

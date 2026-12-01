@@ -102,6 +102,92 @@ sites are spaced approximately one second apart. Walmart lines are resolved
 by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
 `pid`) through `getProductsByKeyword`.
 
+## MCP search service
+
+Add the following to the existing `~/.config/cartiq/config.toml` (the top-level
+`owner` is the only owner the service can query):
+
+```toml
+[mcp]
+bearer_token_file = "mcp-token"
+```
+
+Generate a long random token into `~/.config/cartiq/mcp-token` and protect it
+with `chmod 600`. The path is relative to the config directory, or may be
+absolute. The MCP service reads the token from that file, not the environment
+or command line. Restart it after changing the file. The config directory is
+mounted read-only by Compose; paths inside the config must exist inside that
+mount.
+
+Apply migrations first with any ingestion, matching, or CABYS command (for
+example, `uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq`).
+Then start the optional service with `docker compose --profile mcp up --build -d`.
+Connect an MCP Streamable HTTP client to `http://localhost:8000/mcp` with
+`Authorization: Bearer <token>`; other Compose services can use
+`http://mcp:8000/mcp`. The port is bound to localhost. HTTP does not encrypt
+the token, so do not expose it to untrusted networks without TLS. The service
+does not run migrations and its queries use read-only transactions.
+
+`search_purchases` accepts optional Spanish keyword `query`, inclusive `from`
+and `to` dates (`YYYY-MM-DD`, Costa Rica local time), and a case-insensitive
+Store name substring. An omitted or empty query lists purchases. Results have
+at most 50 lines, with `has_more`, and preserve exact monetary values as
+strings alongside each Invoice's currency.
+
+`spending_summary` groups by `category`, `store`, or `month` and accepts the
+same optional date and Spanish keyword filters. `price_history` searches by a
+required Spanish keyword and optional Store. `get_invoice` returns the Invoice,
+its Gmail link and up to 50 lines. Each includes a `has_more` flag where
+applicable. `run_sql` accepts one SELECT and returns at most 50 rows; decimals
+are strings and bytea values are base64. It runs in a read-only transaction
+under the `cartiq_sql_reader` role, with owner-scoped row-level security and a
+one-second statement timeout. SQL functions and casts are restricted to a
+safe built-in allowlist; system schemas, locks, writes and multiple statements
+are not supported.
+
+Migration 022 creates the non-login reader role, so its migration user must
+have PostgreSQL `CREATEROLE` (or be a superuser) and own the application tables.
+It grants the role to the migration user; if MCP connects as a different user,
+an administrator must grant that user `cartiq_sql_reader` as well. Never grant
+the reader role access to additional sensitive tables, membership in other roles,
+or login/superuser/BYPASSRLS privileges.
+
+## Telegram bot
+
+Add these sections to `~/.config/cartiq/config.toml` alongside the `[mcp]`
+section above. Only the listed Telegram user IDs in private chats can use the
+bot; all other updates are ignored.
+
+```toml
+[telegram]
+allowed_user_ids = [123456789] # replace with your Telegram user ID
+token_file = "telegram-token"
+
+[llm]
+key_file = "openrouter.key"
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3.8-27b"
+max_tokens = 1024
+```
+
+Place the Telegram bot token, OpenRouter API key, and MCP bearer token in the
+corresponding files in `~/.config/cartiq/`, and protect them with `chmod 600`.
+Paths may be absolute or relative to the config directory; in Compose they
+must be accessible inside its read-only mount. Create a Telegram bot with
+BotFather and supply your own numeric user ID. Never put secrets in config,
+environment variables, or command-line arguments.
+
+Apply database migrations as described above, then run
+`docker compose --profile bot up --build -d`. This starts the bot and its MCP
+and Postgres dependencies. The bot uses Telegram long polling, so no inbound
+Telegram port is needed. To run locally instead, start MCP and run
+`uv run cartiq bot`; `[mcp] url` defaults to `http://127.0.0.1:8000/mcp`
+and can be configured for a different endpoint. Compose overrides it with
+`CARTIQ_MCP_URL=http://mcp:8000/mcp`.
+
+Each question is independent; conversation memory, `/start`, `/nuevo`,
+`/estado`, and LLM retry/fallback are not implemented yet (#24).
+
 ## CABYS catalog
 
 Every Invoice Line carries a 13-digit CABYS code, so purchases can be grouped
