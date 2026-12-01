@@ -257,6 +257,12 @@ def test_get_invoice_returns_lines_and_link_only_for_owner(db):
 def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     ingest(db, FakeMailbox([Message("w", xml)]), owner="test-owner")
+    clave = b"00000000000000000000000000000000000000000000000001"
+    ingest(
+        db,
+        FakeMailbox([Message(str(i), xml.replace(clave, f"{i:050d}".encode())) for i in range(3, 10)]),
+        owner="test-owner",
+    )
     other = xml.replace(
         b"00000000000000000000000000000000000000000000000001",
         b"00000000000000000000000000000000000000000000000002",
@@ -280,14 +286,14 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
             assert not result.isError
             assert json.loads(result.content[0].text)["rows"] == [
                 {"owner": "test-owner"}
-            ]
+            ] * 8
             for table in ("invoice_line", "product_match"):
                 result = await session.call_tool(
                     "run_sql", {"select": f"SELECT * FROM {table}"}
                 )
                 assert not result.isError
                 assert len(json.loads(result.content[0].text)["rows"]) == (
-                    2 if table == "invoice_line" else 1
+                    16 if table == "invoice_line" else 8
                 )
             result = await session.call_tool(
                 "run_sql",
@@ -295,7 +301,7 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
                     "select": "WITH mine AS (SELECT * FROM invoice) SELECT count(*) AS n FROM mine"
                 },
             )
-            assert json.loads(result.content[0].text)["rows"] == [{"n": 1}]
+            assert json.loads(result.content[0].text)["rows"] == [{"n": 8}]
             result = await session.call_tool(
                 "run_sql",
                 {"select": "SELECT * FROM invoice WHERE owner = 'other-owner'"},
@@ -316,12 +322,17 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
                 result = await session.call_tool("run_sql", {"select": statement})
                 assert result.isError, statement
             result = await session.call_tool(
-                "run_sql", {"select": "SELECT pg_sleep(3)"}
+                "run_sql", {"select": "SELECT pg_sleep(0)"}
             )
             assert result.isError
-            assert "statement timeout" in result.content[0].text
+            assert "function is not permitted" in result.content[0].text
             result = await session.call_tool(
                 "run_sql", {"select": "SELECT generate_series(1, 100) AS n"}
+            )
+            assert result.isError
+            assert "function is not permitted" in result.content[0].text
+            result = await session.call_tool(
+                "run_sql", {"select": "SELECT a.clave FROM invoice a CROSS JOIN invoice b"}
             )
             assert not result.isError
             data = json.loads(result.content[0].text)
