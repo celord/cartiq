@@ -254,6 +254,23 @@ def test_get_invoice_returns_lines_and_link_only_for_owner(db):
     anyio.run(run)
 
 
+def test_get_invoice_returns_every_line(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    first = xml[xml.index(b"<LineaDetalle>") : xml.index(b"</LineaDetalle>") + len(b"</LineaDetalle>")]
+    extra = b"".join(first.replace(b"<NumeroLinea>1</NumeroLinea>", f"<NumeroLinea>{n}</NumeroLinea>".encode()) for n in range(3, 54))
+    ingest(db, FakeMailbox([Message("large", xml.replace(b"</DetalleServicio>", extra + b"</DetalleServicio>"))]), owner="test-owner")
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool("get_invoice", {"clave": f"{1:050d}"})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert [line["line_number"] for line in data["invoice"]["lines"]] == list(range(1, 54))
+            assert "has_more" not in data
+
+    anyio.run(run)
+
+
 def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     ingest(db, FakeMailbox([Message("w", xml)]), owner="test-owner")

@@ -207,7 +207,7 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
                    LEFT JOIN product_match m USING (invoice_id, line_number)
                    LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                    LEFT JOIN cabys_category c ON c.code = l.cabys_code
-                   WHERE l.invoice_id = %s ORDER BY l.line_number LIMIT 51""",
+                    WHERE l.invoice_id = %s ORDER BY l.line_number""",
                 (invoice.pop("id"),),
             ).fetchall()
         invoice["issued_at"] = (
@@ -224,8 +224,8 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
             ):
                 if line[key] is not None:
                     line[key] = str(line[key])
-        invoice["lines"] = lines[:50]
-        return {"invoice": invoice, "has_more": len(lines) > 50}
+        invoice["lines"] = lines
+        return {"invoice": invoice}
 
     server.add_tool(
         get_invoice,
