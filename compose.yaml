@@ -36,6 +36,7 @@ services:
     command: ["cartiq", "bot"]
     restart: unless-stopped
     environment:
+      DATABASE_URL: postgresql://cartiq:cartiq@postgres:5432/cartiq
       CARTIQ_CONFIG_DIR: /config/cartiq
       CARTIQ_MCP_URL: http://mcp:8000/mcp
     volumes:

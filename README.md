@@ -167,6 +167,7 @@ token_file = "telegram-token"
 key_file = "openrouter.key"
 base_url = "https://openrouter.ai/api/v1"
 model = "qwen/qwen3.8-27b"
+fallback_model = "qwen/qwen3.8-max"
 max_tokens = 1024
 ```
 
@@ -181,12 +182,14 @@ Apply database migrations as described above, then run
 `docker compose --profile bot up --build -d`. This starts the bot and its MCP
 and Postgres dependencies. The bot uses Telegram long polling, so no inbound
 Telegram port is needed. To run locally instead, start MCP and run
-`uv run cartiq bot`; `[mcp] url` defaults to `http://127.0.0.1:8000/mcp`
+`uv run cartiq bot --database-url "$DATABASE_URL"`; `[mcp] url` defaults to `http://127.0.0.1:8000/mcp`
 and can be configured for a different endpoint. Compose overrides it with
 `CARTIQ_MCP_URL=http://mcp:8000/mcp`.
 
-Each question is independent; conversation memory, `/start`, `/nuevo`,
-`/estado`, and LLM retry/fallback are not implemented yet (#24).
+The bot remembers the last 10 messages per chat for up to 24 hours. Use
+`/start` for examples, `/nuevo` to clear the conversation and `/estado` to
+check ingestion, unmatched lines and CABYS health. If the model fails or
+returns an empty response, the bot retries once and then uses `fallback_model`.
 
 ## CABYS catalog
 
