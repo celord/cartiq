@@ -153,6 +153,33 @@ def test_spending_summary_groups_filtered_owner_lines(db):
                 ],
                 "has_more": False,
             }
+            result = await session.call_tool(
+                "spending_summary", {"group_by": "store", "from": "2025-11-17"}
+            )
+            assert not result.isError
+            assert json.loads(result.content[0].text)["groups"] == []
+
+    anyio.run(run)
+
+
+def test_spending_summary_returns_all_groups(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    clave = b"00000000000000000000000000000000000000000000000001"
+    messages = [
+        Message(str(i), xml.replace(clave, f"{i:050d}".encode()).replace(b"1234567890123", f"{i:013d}".encode()))
+        for i in range(1, 54)
+    ]
+    ingest(db, FakeMailbox(messages), owner="test-owner")
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool("spending_summary", {"group_by": "category"})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert {group["group"] for group in data["groups"]} == {
+                *(f"{i:013d}" for i in range(1, 54)), "9876543210987"
+            }
+            assert data["has_more"] is False
 
     anyio.run(run)
 

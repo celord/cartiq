@@ -151,15 +151,15 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
                              OR to_tsvector('spanish', lower(unaccent(coalesce(text, ''))))
                                 @@ plainto_tsquery('spanish', lower(unaccent(%s)))
                       ))
-                    GROUP BY 1, i.currency ORDER BY 1, i.currency LIMIT 51""",
+                    GROUP BY 1, i.currency ORDER BY 1, i.currency""",
                 (owner, from_, from_, to, to, *((query or "").strip(),) * 4),
             ).fetchall()
         return {
             "groups": [
                 {"group": group, "total": str(total), "currency": currency}
-                for group, total, currency in rows[:50]
+                for group, total, currency in rows
             ],
-            "has_more": len(rows) > 50,
+            "has_more": False,
         }
 
     @wraps(spending_summary)
