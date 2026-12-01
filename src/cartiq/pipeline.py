@@ -55,7 +55,9 @@ def match_products(
                     result = catalog.lookup(key)
                 except Exception:
                     logger.warning("Catalog lookup failed for %s", key, exc_info=True)
-                    result = None
+                    # Preserve the previous attempt time so a transient outage
+                    # is retried next run, not treated as a weekly not-found.
+                    continue
                 if result is not None:
                     product = conn.execute(
                         """INSERT INTO catalog_product

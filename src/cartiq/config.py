@@ -2,15 +2,19 @@
 
 Config lives outside the repository, under ``~/.config/cartiq/`` by default
 (``$CARTIQ_CONFIG_DIR`` or ``--config-dir`` override the directory). It holds
-a ``config.toml`` with the owner identity, one Gmail label per Store, and the
-paths of the Gmail credentials and token files. Nothing in this module reads
-the secret files themselves.
+a ``config.toml`` with the owner identity, one Gmail label per Store, the
+CABYS source URL, and the paths of the Gmail credentials and token files.
+The ``[gmail]`` section is optional: commands that never read Gmail (match,
+load-cabys, check-cabys, and the worker's non-ingest jobs) run without it.
+Nothing in this module reads the secret files themselves.
 """
 
 import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+from cartiq.cabys import DEFAULT_SOURCE_URL
 
 CONFIG_DIR_ENV = "CARTIQ_CONFIG_DIR"
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
@@ -27,7 +31,8 @@ class GmailSettings:
 class Config:
     owner: str
     store_labels: tuple[str, ...]
-    gmail: GmailSettings
+    gmail: GmailSettings | None
+    cabys_source_url: str = DEFAULT_SOURCE_URL
 
 
 @dataclass(frozen=True)
@@ -73,30 +78,66 @@ def load_config(directory: str | Path) -> Config:
 
     try:
         owner = str(raw["owner"]).strip()
-        store_labels = [str(label).strip() for label in raw["store_labels"]]
-        gmail = dict(raw["gmail"])
-        credentials_file = str(gmail["credentials_file"])
-        token_file = str(gmail["token_file"])
-        scopes = tuple(str(scope) for scope in gmail.get("scopes", DEFAULT_SCOPES))
+        labels = raw.get("store_labels", [])
+        if not isinstance(labels, list):
+            raise TypeError("'store_labels' must be a list")
+        store_labels = [str(label).strip() for label in labels]
     except KeyError as error:
         raise ValueError(f"{path}: missing required key {error}") from error
     except TypeError as error:
         raise ValueError(f"{path}: {error}") from error
     if not owner:
         raise ValueError(f"{path}: 'owner' must not be empty")
-    if not store_labels or not all(store_labels):
+    gmail = _parse_gmail(raw, directory, path)
+    if (gmail is not None and not store_labels) or not all(store_labels):
         raise ValueError(
             f"{path}: 'store_labels' must be a non-empty list of Gmail label names"
         )
     return Config(
         owner=owner,
         store_labels=tuple(store_labels),
-        gmail=GmailSettings(
-            credentials_file=_resolve(directory, credentials_file),
-            token_file=_resolve(directory, token_file),
-            scopes=scopes or DEFAULT_SCOPES,
-        ),
+        gmail=gmail,
+        cabys_source_url=_parse_cabys_source_url(raw, path),
     )
+
+
+def load_cabys_source_url(directory: str | Path) -> str:
+    """Read CABYS settings independently of Gmail and owner settings."""
+    path = Path(directory).expanduser() / "config.toml"
+    with path.open("rb") as handle:
+        return _parse_cabys_source_url(tomllib.load(handle), path)
+
+
+def _parse_gmail(raw: dict, directory: Path, path: Path) -> GmailSettings | None:
+    """Parse the optional ``[gmail]`` section; None when it is absent."""
+    section = raw.get("gmail")
+    if section is None:
+        return None
+    try:
+        gmail = dict(section)
+        credentials_file = str(gmail["credentials_file"])
+        token_file = str(gmail["token_file"])
+        scopes = tuple(str(scope) for scope in gmail.get("scopes", DEFAULT_SCOPES))
+    except KeyError as error:
+        raise ValueError(f"{path}: [gmail]: missing required key {error}") from error
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{path}: [gmail]: {error}") from error
+    return GmailSettings(
+        credentials_file=_resolve(directory, credentials_file),
+        token_file=_resolve(directory, token_file),
+        scopes=scopes or DEFAULT_SCOPES,
+    )
+
+
+def _parse_cabys_source_url(raw: dict, path: Path) -> str:
+    try:
+        section = dict(raw.get("cabys", {}))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{path}: 'cabys' must be a table: {error}") from error
+    url = str(section.get("source_url", DEFAULT_SOURCE_URL)).strip()
+    if not url:
+        raise ValueError(f"{path}: 'cabys.source_url' must not be empty")
+    return url
 
 
 def _resolve(directory: Path, value: str) -> Path:

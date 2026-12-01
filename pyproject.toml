@@ -10,6 +10,7 @@ dependencies = [
     "google-api-python-client>=2.202.0",
     "google-auth>=2.63.1",
     "google-auth-oauthlib>=1.5.0",
+    "apscheduler>=3.10,<4",
     "mcp>=1.30,<2",
     "uvicorn>=0.31.1",
     "pglast>=7,<8",

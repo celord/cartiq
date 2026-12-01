@@ -154,3 +154,14 @@ def test_cli_dev_mode_requires_owner_and_message_id(db, tmp_path, monkeypatch):
 def test_cli_reports_a_missing_config_file(db, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         run_cli(monkeypatch, "--database-url", db, "--config-dir", str(tmp_path))
+
+
+def test_cli_ingest_reports_a_missing_gmail_section(db, tmp_path, monkeypatch, capsys):
+    (tmp_path / "config.toml").write_text(
+        'owner = "dueno"\nstore_labels = ["facturas/walmart"]\n', encoding="utf-8"
+    )
+
+    with pytest.raises(SystemExit):
+        run_cli(monkeypatch, "--database-url", db, "--config-dir", str(tmp_path))
+
+    assert "[gmail]" in capsys.readouterr().err

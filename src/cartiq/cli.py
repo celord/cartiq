@@ -5,12 +5,43 @@ from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL, CabysSourceError, check_cabys, load_cabys
 from cartiq.catalog import PriceSmartCatalog, WalmartCatalog
-from cartiq.config import config_dir, load_bot_config, load_config, load_mcp_config
+from cartiq.config import (
+    config_dir,
+    load_bot_config,
+    load_cabys_source_url,
+    load_config,
+    load_mcp_config,
+)
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
 from cartiq.migrations import migrate
 from cartiq.pipeline import ingest, match_products
+from cartiq.worker import run_worker
+
+CONFIG_DIR_HELP = (
+    "directory holding config.toml and the Gmail secret files "
+    "(default: $CARTIQ_CONFIG_DIR or ~/.config/cartiq)"
+)
+SOURCE_URL_HELP = (
+    "CABYS catalog xlsx URL (default: $CABYS_SOURCE_URL, then "
+    "'cabys.source_url' in config.toml, then the BCCR 'Cabys 2025' file)"
+)
+
+
+def resolve_source_url(args, parser) -> str:
+    """CABYS URL precedence: --source-url, then env, then config, then default."""
+    if args.source_url:
+        return args.source_url
+    from_env = os.environ.get("CABYS_SOURCE_URL")
+    if from_env:
+        return from_env
+    try:
+        return load_cabys_source_url(config_dir(args.config_dir))
+    except FileNotFoundError:
+        return DEFAULT_SOURCE_URL
+    except ValueError as error:
+        parser.error(str(error))
 
 
 def main() -> None:
@@ -34,8 +65,7 @@ def main() -> None:
     )
     command.add_argument(
         "--config-dir",
-        help="directory holding config.toml and the Gmail secret files "
-        "(default: $CARTIQ_CONFIG_DIR or ~/.config/cartiq)",
+        help=CONFIG_DIR_HELP,
     )
     command.add_argument(
         "--xml",
@@ -58,11 +88,8 @@ def main() -> None:
         default=os.environ.get("DATABASE_URL"),
         required="DATABASE_URL" not in os.environ,
     )
-    load.add_argument(
-        "--source-url",
-        default=os.environ.get("CABYS_SOURCE_URL", DEFAULT_SOURCE_URL),
-        help="CABYS catalog xlsx URL (default: the BCCR 'Cabys 2025' file)",
-    )
+    load.add_argument("--config-dir", help=CONFIG_DIR_HELP)
+    load.add_argument("--source-url", default=None, help=SOURCE_URL_HELP)
     check = commands.add_parser(
         "check-cabys", help="reload the CABYS catalog only if the source file changed"
     )
@@ -71,11 +98,19 @@ def main() -> None:
         default=os.environ.get("DATABASE_URL"),
         required="DATABASE_URL" not in os.environ,
     )
-    check.add_argument(
-        "--source-url",
-        default=os.environ.get("CABYS_SOURCE_URL", DEFAULT_SOURCE_URL),
-        help="CABYS catalog xlsx URL (default: the BCCR 'Cabys 2025' file)",
+    check.add_argument("--config-dir", help=CONFIG_DIR_HELP)
+    check.add_argument("--source-url", default=None, help=SOURCE_URL_HELP)
+    worker = commands.add_parser(
+        "worker",
+        help="run the scheduler: ingest and match every 30 min, weekly retry, "
+        "monthly CABYS check",
     )
+    worker.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
+    worker.add_argument("--config-dir", help=CONFIG_DIR_HELP)
     mcp = commands.add_parser("mcp", help="serve the read-only MCP endpoint")
     mcp.add_argument(
         "--database-url",
@@ -150,6 +185,12 @@ def main() -> None:
                 config = load_config(config_dir(args.config_dir))
             except (FileNotFoundError, ValueError) as error:
                 parser.error(str(error))
+            if config.gmail is None:
+                parser.error(
+                    f"{config_dir(args.config_dir) / 'config.toml'}: no [gmail]"
+                    " section; add the Gmail settings to ingest from Gmail"
+                    " (see the README)"
+                )
             owner = args.owner or config.owner
             mailbox = GmailMailbox(
                 build_gmail_service(config.gmail), store_labels=config.store_labels
@@ -161,8 +202,9 @@ def main() -> None:
             {"vtex": WalmartCatalog(), "bloomreach": PriceSmartCatalog()},
         )
     elif args.command == "load-cabys":
+        source_url = resolve_source_url(args, parser)
         try:
-            result = load_cabys(args.database_url, UrllibHttpSource(), args.source_url)
+            result = load_cabys(args.database_url, UrllibHttpSource(), source_url)
         except CabysSourceError as error:
             raise SystemExit(f"load-cabys failed: {error}") from error
         print(
@@ -171,7 +213,8 @@ def main() -> None:
             f"version {result.sha256[:12]}."
         )
     elif args.command == "check-cabys":
-        result = check_cabys(args.database_url, UrllibHttpSource(), args.source_url)
+        source_url = resolve_source_url(args, parser)
+        result = check_cabys(args.database_url, UrllibHttpSource(), source_url)
         if result.problem is not None:
             raise SystemExit(f"check-cabys failed: {result.problem}")
         if result.load is None:
@@ -182,3 +225,9 @@ def main() -> None:
                 f"({result.load.added} added, {result.load.changed} changed, "
                 f"{result.load.retired} retired)."
             )
+    elif args.command == "worker":
+        try:
+            config = load_config(config_dir(args.config_dir))
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
+        run_worker(args.database_url, config)
