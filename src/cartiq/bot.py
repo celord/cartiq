@@ -10,7 +10,6 @@ import json
 import logging
 import re
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
@@ -18,6 +17,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from cartiq.config import BotSettings
+from cartiq.timezone import COSTA_RICA
 
 logger = logging.getLogger(__name__)
 ERROR_MESSAGE = "No pude consultar tus compras ahora, intenta de nuevo."
@@ -27,7 +27,6 @@ HELP_MESSAGE = (
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
 
-COSTA_RICA = ZoneInfo("America/Costa_Rica")
 # Turns older than this are dropped from memory and pruned from the table.
 TURN_CUTOFF = "now() - interval '24 hours'"
 MEMORY_TURNS = 10

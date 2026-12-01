@@ -12,8 +12,8 @@ from test_bot import (
     sent_texts,
     update,
 )
-from test_mcp import client
 from test_matching import FakeWalmartCatalog
+from test_mcp import client
 
 from cartiq.catalog import CatalogProduct, walmart_ean13
 from cartiq.config import load_bot_config
@@ -90,9 +90,15 @@ def test_status_without_runs_or_cabys_health(db):
 def test_status_counts_only_unmatched_lines_with_catalog_adapter_for_owner(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     clave = b"00000000000000000000000000000000000000000000000001"
-    unknown = xml.replace(clave, f"{2:050d}".encode()).replace(b"3102007223", b"3102999999")
+    unknown = xml.replace(clave, f"{2:050d}".encode()).replace(
+        b"3102007223", b"3102999999"
+    )
     other = xml.replace(clave, f"{3:050d}".encode())
-    ingest(db, FakeMailbox([Message("walmart", xml), Message("unknown", unknown)]), owner="test-owner")
+    ingest(
+        db,
+        FakeMailbox([Message("walmart", xml), Message("unknown", unknown)]),
+        owner="test-owner",
+    )
     ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
     catalog = FakeWalmartCatalog()
     catalog.products[walmart_ean13("0123456789012")] = CatalogProduct(name="Arroz")
@@ -101,7 +107,9 @@ def test_status_counts_only_unmatched_lines_with_catalog_adapter_for_owner(db):
 
     async def run():
         async with client(db) as session:
-            await make_bot(session, echo_llm([]), recording_telegram(calls), db).handle_update(update(text="/estado"))
+            await make_bot(
+                session, echo_llm([]), recording_telegram(calls), db
+            ).handle_update(update(text="/estado"))
 
     anyio.run(run)
     reply = sent_texts(calls)[0]

@@ -166,18 +166,26 @@ def test_spending_summary_returns_all_groups(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
     clave = b"00000000000000000000000000000000000000000000000001"
     messages = [
-        Message(str(i), xml.replace(clave, f"{i:050d}".encode()).replace(b"1234567890123", f"{i:013d}".encode()))
+        Message(
+            str(i),
+            xml.replace(clave, f"{i:050d}".encode()).replace(
+                b"1234567890123", f"{i:013d}".encode()
+            ),
+        )
         for i in range(1, 54)
     ]
     ingest(db, FakeMailbox(messages), owner="test-owner")
 
     async def run():
         async with client(db) as session:
-            result = await session.call_tool("spending_summary", {"group_by": "category"})
+            result = await session.call_tool(
+                "spending_summary", {"group_by": "category"}
+            )
             assert not result.isError
             data = json.loads(result.content[0].text)
             assert {group["group"] for group in data["groups"]} == {
-                *(f"{i:013d}" for i in range(1, 54)), "9876543210987"
+                *(f"{i:013d}" for i in range(1, 54)),
+                "9876543210987",
             }
             assert data["has_more"] is False
 
@@ -283,16 +291,37 @@ def test_get_invoice_returns_lines_and_link_only_for_owner(db):
 
 def test_get_invoice_returns_every_line(db):
     xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
-    first = xml[xml.index(b"<LineaDetalle>") : xml.index(b"</LineaDetalle>") + len(b"</LineaDetalle>")]
-    extra = b"".join(first.replace(b"<NumeroLinea>1</NumeroLinea>", f"<NumeroLinea>{n}</NumeroLinea>".encode()) for n in range(3, 54))
-    ingest(db, FakeMailbox([Message("large", xml.replace(b"</DetalleServicio>", extra + b"</DetalleServicio>"))]), owner="test-owner")
+    first = xml[
+        xml.index(b"<LineaDetalle>") : xml.index(b"</LineaDetalle>")
+        + len(b"</LineaDetalle>")
+    ]
+    extra = b"".join(
+        first.replace(
+            b"<NumeroLinea>1</NumeroLinea>", f"<NumeroLinea>{n}</NumeroLinea>".encode()
+        )
+        for n in range(3, 54)
+    )
+    ingest(
+        db,
+        FakeMailbox(
+            [
+                Message(
+                    "large",
+                    xml.replace(b"</DetalleServicio>", extra + b"</DetalleServicio>"),
+                )
+            ]
+        ),
+        owner="test-owner",
+    )
 
     async def run():
         async with client(db) as session:
             result = await session.call_tool("get_invoice", {"clave": f"{1:050d}"})
             assert not result.isError
             data = json.loads(result.content[0].text)
-            assert [line["line_number"] for line in data["invoice"]["lines"]] == list(range(1, 54))
+            assert [line["line_number"] for line in data["invoice"]["lines"]] == list(
+                range(1, 54)
+            )
             assert "has_more" not in data
 
     anyio.run(run)
@@ -304,7 +333,12 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
     clave = b"00000000000000000000000000000000000000000000000001"
     ingest(
         db,
-        FakeMailbox([Message(str(i), xml.replace(clave, f"{i:050d}".encode())) for i in range(3, 10)]),
+        FakeMailbox(
+            [
+                Message(str(i), xml.replace(clave, f"{i:050d}".encode()))
+                for i in range(3, 10)
+            ]
+        ),
         owner="test-owner",
     )
     other = xml.replace(
@@ -328,9 +362,10 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
                 "run_sql", {"select": "SELECT owner FROM invoice"}
             )
             assert not result.isError
-            assert json.loads(result.content[0].text)["rows"] == [
-                {"owner": "test-owner"}
-            ] * 8
+            assert (
+                json.loads(result.content[0].text)["rows"]
+                == [{"owner": "test-owner"}] * 8
+            )
             for table in ("invoice_line", "product_match"):
                 result = await session.call_tool(
                     "run_sql", {"select": f"SELECT * FROM {table}"}
@@ -376,7 +411,8 @@ def test_run_sql_enforces_read_only_owner_timeout_and_cap(db):
             assert result.isError
             assert "function is not permitted" in result.content[0].text
             result = await session.call_tool(
-                "run_sql", {"select": "SELECT a.clave FROM invoice a CROSS JOIN invoice b"}
+                "run_sql",
+                {"select": "SELECT a.clave FROM invoice a CROSS JOIN invoice b"},
             )
             assert not result.isError
             data = json.loads(result.content[0].text)

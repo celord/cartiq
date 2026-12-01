@@ -2,12 +2,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from xml.etree import ElementTree as ET
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
+from cartiq.timezone import COSTA_RICA
+
 DOCUMENT_TYPES = {"FacturaElectronica": "Factura", "TiqueteElectronico": "Tiquete"}
-COSTA_RICA = ZoneInfo("America/Costa_Rica")
 
 
 class Line(BaseModel):

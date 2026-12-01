@@ -2,21 +2,56 @@
 
 import hmac
 from base64 import b64encode
+from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
 from functools import wraps
 from typing import Annotated, Literal
-from zoneinfo import ZoneInfo
 
 import psycopg
 from mcp import types
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from psycopg import sql
 from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from cartiq.sql_security import validate_select
+from cartiq.timezone import COSTA_RICA
+
+LOCAL_DATE = sql.SQL("(i.issued_at AT TIME ZONE {})::date").format(
+    sql.Literal(COSTA_RICA.key)
+)
+# Only these fixed SQL expressions may be selected by the caller's group_by.
+GROUP_EXPRESSIONS = {
+    "category": sql.SQL("COALESCE(c.description, l.cabys_code)"),
+    "store": sql.SQL("s.name"),
+    "month": sql.SQL("to_char(i.issued_at AT TIME ZONE {}, 'YYYY-MM')").format(
+        sql.Literal(COSTA_RICA.key)
+    ),
+}
+
+
+def keyword_filter():
+    """SQL predicate shared by purchase search and spending summaries."""
+    return sql.SQL("""(%s = '' OR EXISTS (
+        SELECT 1 FROM unnest(ARRAY[l.description, p.name, c.description]) text
+        WHERE strpos(lower(unaccent(coalesce(text, ''))), lower(unaccent(%s))) > 0
+           OR word_similarity(lower(unaccent(%s)), lower(unaccent(coalesce(text, '')))) > 0.4
+           OR to_tsvector('spanish', lower(unaccent(coalesce(text, ''))))
+              @@ plainto_tsquery('spanish', lower(unaccent(%s)))
+    ))""")
+
+
+def with_from_alias(function):
+    # FastMCP passes validated aliases rather than Python field names.
+    @wraps(function)
+    def wrapper(**kwargs):
+        kwargs["from_"] = kwargs.pop("from", None)
+        return function(**kwargs)
+
+    return wrapper
 
 
 def create_app(database_url: str, *, owner: str, bearer_token: str):
@@ -40,6 +75,12 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
         ),
     )
 
+    @contextmanager
+    def read_only_connection(**kwargs):
+        with psycopg.connect(database_url, **kwargs) as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            yield conn
+
     def search_purchases(
         query: str | None = None,
         from_: Annotated[date | None, Field(alias="from")] = None,
@@ -47,10 +88,9 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
         store: str | None = None,
     ) -> dict:
         """Search purchases using Spanish keywords; omit query to list purchases."""
-        with psycopg.connect(database_url) as conn:
-            conn.execute("SET TRANSACTION READ ONLY")
+        with read_only_connection() as conn:
             rows = conn.execute(
-                """SELECT (i.issued_at AT TIME ZONE 'America/Costa_Rica')::date,
+                sql.SQL("""SELECT {local_date},
                           s.name, COALESCE(p.name, l.description ||
                               CASE WHEN c.description IS NOT NULL THEN ' — ' || c.description ELSE '' END), l.quantity,
                           l.unit_price, l.line_total, i.currency, i.clave
@@ -61,19 +101,12 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
                    LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                    LEFT JOIN cabys_category c ON c.code = l.cabys_code
                    WHERE i.owner = %s
-                     AND (%s::date IS NULL OR (i.issued_at AT TIME ZONE 'America/Costa_Rica')::date >= %s::date)
-                     AND (%s::date IS NULL OR (i.issued_at AT TIME ZONE 'America/Costa_Rica')::date <= %s::date)
+                     AND (%s::date IS NULL OR {local_date} >= %s::date)
+                     AND (%s::date IS NULL OR {local_date} <= %s::date)
                      AND (%s::text IS NULL OR strpos(lower(unaccent(s.name)), lower(unaccent(%s::text))) > 0)
-                     AND (
-                     %s = '' OR EXISTS (
-                       SELECT 1 FROM unnest(ARRAY[l.description, p.name, c.description]) text
-                       WHERE strpos(lower(unaccent(coalesce(text, ''))), lower(unaccent(%s))) > 0
-                          OR word_similarity(lower(unaccent(%s)), lower(unaccent(coalesce(text, '')))) > 0.4
-                          OR to_tsvector('spanish', lower(unaccent(coalesce(text, ''))))
-                             @@ plainto_tsquery('spanish', lower(unaccent(%s)))
-                     ))
+                     AND {keyword}
                    ORDER BY i.issued_at DESC, i.id DESC, l.line_number
-                   LIMIT 51""",
+                   LIMIT 51""").format(local_date=LOCAL_DATE, keyword=keyword_filter()),
                 (
                     owner,
                     from_,
@@ -107,15 +140,8 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
             "has_more": len(rows) > 50,
         }
 
-    # FastMCP validates aliases but passes the alias, not the Python field name,
-    # to the callable. Keep the public MCP parameter named "from".
-    @wraps(search_purchases)
-    def search_tool(**kwargs):
-        kwargs["from_"] = kwargs.pop("from", None)
-        return search_purchases(**kwargs)
-
     server.add_tool(
-        search_tool,
+        with_from_alias(search_purchases),
         name="search_purchases",
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
@@ -127,31 +153,22 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
         query: str | None = None,
     ) -> dict:
         """Summarize spending, optionally filtered by Spanish keywords and dates."""
-        group = {
-            "category": "COALESCE(c.description, l.cabys_code)",
-            "store": "s.name",
-            "month": "to_char(i.issued_at AT TIME ZONE 'America/Costa_Rica', 'YYYY-MM')",
-        }[group_by]
-        with psycopg.connect(database_url) as conn:
-            conn.execute("SET TRANSACTION READ ONLY")
+        group = GROUP_EXPRESSIONS[group_by]
+        with read_only_connection() as conn:
             rows = conn.execute(
-                f"""SELECT {group}, sum(l.line_total), i.currency
+                sql.SQL("""SELECT {group}, sum(l.line_total), i.currency
                     FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                     JOIN store s ON s.id = i.store_id
                     LEFT JOIN product_match m USING (invoice_id, line_number)
                     LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                     LEFT JOIN cabys_category c ON c.code = l.cabys_code
                     WHERE i.owner = %s
-                      AND (%s::date IS NULL OR (i.issued_at AT TIME ZONE 'America/Costa_Rica')::date >= %s::date)
-                      AND (%s::date IS NULL OR (i.issued_at AT TIME ZONE 'America/Costa_Rica')::date <= %s::date)
-                      AND (%s = '' OR EXISTS (
-                          SELECT 1 FROM unnest(ARRAY[l.description, p.name, c.description]) text
-                          WHERE strpos(lower(unaccent(coalesce(text, ''))), lower(unaccent(%s))) > 0
-                             OR word_similarity(lower(unaccent(%s)), lower(unaccent(coalesce(text, '')))) > 0.4
-                             OR to_tsvector('spanish', lower(unaccent(coalesce(text, ''))))
-                                @@ plainto_tsquery('spanish', lower(unaccent(%s)))
-                      ))
-                    GROUP BY 1, i.currency ORDER BY 1, i.currency""",
+                      AND (%s::date IS NULL OR {local_date} >= %s::date)
+                      AND (%s::date IS NULL OR {local_date} <= %s::date)
+                      AND {keyword}
+                    GROUP BY 1, i.currency ORDER BY 1, i.currency""").format(
+                    group=group, local_date=LOCAL_DATE, keyword=keyword_filter()
+                ),
                 (owner, from_, from_, to, to, *((query or "").strip(),) * 4),
             ).fetchall()
         return {
@@ -162,13 +179,8 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
             "has_more": False,
         }
 
-    @wraps(spending_summary)
-    def spending_tool(**kwargs):
-        kwargs["from_"] = kwargs.pop("from", None)
-        return spending_summary(**kwargs)
-
     server.add_tool(
-        spending_tool,
+        with_from_alias(spending_summary),
         name="spending_summary",
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
@@ -186,8 +198,7 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
 
     def get_invoice(clave: str) -> dict:
         """Return an Invoice, its lines and its Gmail link."""
-        with psycopg.connect(database_url, row_factory=psycopg.rows.dict_row) as conn:
-            conn.execute("SET TRANSACTION READ ONLY")
+        with read_only_connection(row_factory=psycopg.rows.dict_row) as conn:
             invoice = conn.execute(
                 """SELECT i.id, i.clave, i.document_type, i.numero_consecutivo,
                           i.issued_at, s.name AS store, i.currency, i.total,
@@ -210,9 +221,7 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
                     WHERE l.invoice_id = %s ORDER BY l.line_number""",
                 (invoice.pop("id"),),
             ).fetchall()
-        invoice["issued_at"] = (
-            invoice["issued_at"].astimezone(ZoneInfo("America/Costa_Rica")).isoformat()
-        )
+        invoice["issued_at"] = invoice["issued_at"].astimezone(COSTA_RICA).isoformat()
         invoice["total"] = str(invoice["total"])
         for line in lines:
             for key in (
@@ -235,8 +244,7 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
     def run_sql(select: str) -> dict:
         """Run one read-only SELECT on the owner's purchases (maximum 50 rows)."""
         select = validate_select(select)
-        with psycopg.connect(database_url) as conn:
-            conn.execute("SET TRANSACTION READ ONLY")
+        with read_only_connection() as conn:
             conn.execute("SELECT set_config('cartiq.owner', %s, true)", (owner,))
             conn.execute("SET LOCAL statement_timeout = '1s'")
             conn.execute("SET LOCAL search_path = pg_catalog")

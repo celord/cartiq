@@ -22,6 +22,7 @@ ALTER TABLE product_match ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY sql_reader_invoice ON invoice FOR SELECT TO cartiq_sql_reader
     USING (owner = current_setting('cartiq.owner', true));
+-- These EXISTS subqueries rely on invoice RLS filtering the referenced rows.
 CREATE POLICY sql_reader_line ON invoice_line FOR SELECT TO cartiq_sql_reader
     USING (EXISTS (SELECT 1 FROM invoice i WHERE i.id = invoice_line.invoice_id));
 CREATE POLICY sql_reader_match ON product_match FOR SELECT TO cartiq_sql_reader
