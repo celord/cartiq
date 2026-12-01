@@ -286,9 +286,7 @@ class Bot:
             "sin comprobar"
             if health is None
             else (
-                "correcto"
-                if health[0]
-                else f"problema: {health[1] or 'desconocido'}"
+                "correcto" if health[0] else f"problema: {health[1] or 'desconocido'}"
             )
         )
         return f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
