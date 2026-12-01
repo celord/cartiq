@@ -93,13 +93,20 @@ class Worker:
 
     def run_ingest(self) -> None:
         """One ingestion pass, then an immediate CABYS check when due."""
-        mailbox = self.mailbox_factory()
-        ingest(self.database_url, mailbox, owner=self.owner)
-        if self.has_unknown_cabys_codes():
-            logger.info(
-                "Invoice Lines with unknown CABYS codes: checking the CABYS source now"
-            )
-            self.run_cabys_check()
+        try:
+            mailbox = self.mailbox_factory()
+            ingest(self.database_url, mailbox, owner=self.owner)
+        finally:
+            # A Gmail error can occur after an Invoice transaction commits.
+            # Check its unknown codes even when labeling that message fails.
+            try:
+                if self.has_unknown_cabys_codes():
+                    logger.info(
+                        "Invoice Lines with unknown CABYS codes: checking the CABYS source now"
+                    )
+                    self.run_cabys_check()
+            except Exception:
+                logger.exception("Immediate CABYS check failed; it will be retried")
 
     def run_match(self) -> None:
         match_products(self.database_url, self.catalogs, now=self.now())

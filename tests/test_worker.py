@@ -195,6 +195,30 @@ def test_no_immediate_check_while_every_code_is_known(db):
         ).fetchone() == (0,)
 
 
+def test_immediate_check_runs_when_gmail_fails_after_invoice_commit(db, caplog):
+    class BrokenLabels(FakeMailbox):
+        def add_label(self, message_id, label):
+            raise OSError("Gmail label unavailable")
+
+    http = catalog_source(ARROZ, FRUTA)
+    scheduler = registered(
+        make_worker(
+            db,
+            mailbox_factory=lambda: BrokenLabels([Message("message-1", WALMART_XML)]),
+            http=http,
+        )
+    )
+    scheduler.run("ingest")
+
+    assert "Gmail label unavailable" in caplog.text
+    assert http.calls == [("GET", DEFAULT_SOURCE_URL)]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT ok FROM cabys_health").fetchone() == (True,)
+        assert conn.execute(
+            "SELECT count(*) FROM invoice_line WHERE cabys_unknown"
+        ).fetchone() == (0,)
+
+
 def test_the_monthly_check_job_reloads_a_revised_catalog(db):
     first = build_cabys_xlsx([ARROZ])
     load_cabys(db, FakeHttpSource(get_response=responded(first)), DEFAULT_SOURCE_URL)
