@@ -13,10 +13,12 @@ from test_bot import (
     update,
 )
 from test_mcp import client
+from test_matching import FakeWalmartCatalog
 
+from cartiq.catalog import CatalogProduct, walmart_ean13
 from cartiq.config import load_bot_config
 from cartiq.mailbox import FakeMailbox, Message
-from cartiq.pipeline import ingest
+from cartiq.pipeline import ingest, match_products
 
 
 def test_commands_help_and_clear_only_current_chat(db):
@@ -83,6 +85,28 @@ def test_status_without_runs_or_cabys_health(db):
     assert "sin ejecuciones" in reply.lower()
     assert "Facturas: 0" in reply and "sin match: 0" in reply
     assert "sin comprobar" in reply.lower()
+
+
+def test_status_counts_only_unmatched_lines_with_catalog_adapter_for_owner(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    clave = b"00000000000000000000000000000000000000000000000001"
+    unknown = xml.replace(clave, f"{2:050d}".encode()).replace(b"3102007223", b"3102999999")
+    other = xml.replace(clave, f"{3:050d}".encode())
+    ingest(db, FakeMailbox([Message("walmart", xml), Message("unknown", unknown)]), owner="test-owner")
+    ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
+    catalog = FakeWalmartCatalog()
+    catalog.products[walmart_ean13("0123456789012")] = CatalogProduct(name="Arroz")
+    match_products(db, {"vtex": catalog})
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            await make_bot(session, echo_llm([]), recording_telegram(calls), db).handle_update(update(text="/estado"))
+
+    anyio.run(run)
+    reply = sent_texts(calls)[0]
+    assert "Facturas: 2" in reply
+    assert "sin match: 1" in reply
 
 
 def test_empty_and_error_retry_then_configured_fallback(db):

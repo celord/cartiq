@@ -270,8 +270,9 @@ class Bot:
             ).fetchone()[0]
             unmatched = conn.execute(
                 """SELECT count(*) FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
+                   JOIN store s ON s.id = i.store_id
                    LEFT JOIN product_match m ON m.invoice_id = l.invoice_id AND m.line_number = l.line_number
-                   WHERE i.owner = %s AND m.invoice_id IS NULL""",
+                   WHERE i.owner = %s AND s.catalog_adapter IS NOT NULL AND m.invoice_id IS NULL""",
                 (self.owner,),
             ).fetchone()[0]
             health = conn.execute(
