@@ -72,7 +72,6 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
         url="https://www.pricesmart.com/es-cr/producto/arroz-jazmin",
         latest_price=Decimal("9995.00"),
     )
-    pricesmart.products["654321"] = OSError("site unavailable")
     now = datetime(2026, 1, 1, tzinfo=UTC)
 
     match_products(db, catalogs, now=now)
@@ -104,7 +103,7 @@ def test_pricesmart_lines_route_to_bloomreach_and_retry_weekly(db):
             "SELECT line_number, match_attempted_at FROM invoice_line ORDER BY line_number"
         ).fetchall() == [(1, now), (2, now)]
 
-    # The failed lookup is retried only once the line is due (>= 7 days).
+    # A confirmed missing product is retried only once due (>= 7 days).
     match_products(db, catalogs, now=now + timedelta(days=6))
     assert pricesmart.lookups == ["123456", "654321"]
     pricesmart.products["654321"] = CatalogProduct(
@@ -308,7 +307,7 @@ def test_walmart_http_adapter_filters_exact_ean_and_fails_soft(db):
         ).fetchall() == [(1, first_key)]
         assert conn.execute(
             "SELECT match_attempted_at FROM invoice_line WHERE line_number = 2"
-        ).fetchone() == (now,)
+        ).fetchone() == (None,)
 
 
 def test_site_errors_do_not_block_other_lines_and_are_retried(db):
@@ -321,10 +320,9 @@ def test_site_errors_do_not_block_other_lines_and_are_retried(db):
     catalog.products[second_key] = CatalogProduct(name="Fruta")
     now = datetime(2026, 1, 1, tzinfo=UTC)
     match_products(db, {"vtex": catalog}, now=now)
-    match_products(db, {"vtex": catalog}, now=now + timedelta(days=6))
     assert catalog.lookups == [first_key, second_key]
     catalog.products[first_key] = CatalogProduct(name="Arroz")
-    match_products(db, {"vtex": catalog}, now=now + timedelta(days=7))
+    match_products(db, {"vtex": catalog}, now=now + timedelta(minutes=30))
     with psycopg.connect(db) as conn:
         assert conn.execute(
             "SELECT line_number FROM product_match ORDER BY line_number"
@@ -393,7 +391,7 @@ def test_vtex_inexact_hits_and_invalid_response_stay_unmatched(db):
         assert conn.execute("SELECT count(*) FROM catalog_product").fetchone() == (0,)
         assert conn.execute(
             "SELECT count(*) FROM invoice_line WHERE match_attempted_at IS NOT NULL"
-        ).fetchone() == (2,)
+        ).fetchone() == (1,)
 
 
 def test_does_not_match_unsupported_codes_or_stores(db):
@@ -503,7 +501,7 @@ def test_pricesmart_http_adapter_matches_exact_pid_and_converts_minor_units(db):
         ).fetchall() == [(1, "123456")]
         assert conn.execute(
             "SELECT match_attempted_at FROM invoice_line WHERE line_number = 2"
-        ).fetchone() == (now,)
+        ).fetchone() == (None,)
 
 
 def test_bloomreach_inexact_hits_and_invalid_response_stay_unmatched(db):
@@ -550,4 +548,4 @@ def test_bloomreach_inexact_hits_and_invalid_response_stay_unmatched(db):
         assert conn.execute("SELECT count(*) FROM catalog_product").fetchone() == (0,)
         assert conn.execute(
             "SELECT count(*) FROM invoice_line WHERE match_attempted_at IS NOT NULL"
-        ).fetchone() == (2,)
+        ).fetchone() == (1,)

@@ -276,10 +276,17 @@ def test_a_store_site_outage_never_kills_the_match_job(db, caplog):
     assert "Catalog lookup failed" in caplog.text
     with psycopg.connect(db) as conn:
         assert conn.execute("SELECT count(*) FROM product_match").fetchone() == (0,)
-        # Attempts are stamped, so the weekly retry picks the lines up.
+        # A site failure is not a confirmed missing product: retry next run.
         assert conn.execute(
             "SELECT count(*) FROM invoice_line WHERE match_attempted_at IS NOT NULL"
-        ).fetchone() == (2,)
+        ).fetchone() == (0,)
+
+    catalog.products[ARROZ_EAN] = CatalogProduct(name="Recovered product")
+    scheduler.run("match")
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT name FROM catalog_product").fetchall() == [
+            ("Recovered product",)
+        ]
 
 
 def test_wrap_job_logs_failures_and_lets_the_worker_live(caplog):
