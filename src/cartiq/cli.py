@@ -87,6 +87,11 @@ def main() -> None:
     mcp.add_argument("--port", type=int, default=8000)
     bot = commands.add_parser("bot", help="run the Telegram long-polling bot")
     bot.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
+    bot.add_argument(
         "--config-dir", help="directory holding config.toml and secret files"
     )
     args = parser.parse_args()
@@ -112,7 +117,7 @@ def main() -> None:
             parser.error(str(error))
         # httpx logs URLs at INFO, including the Telegram bot token.
         logging.getLogger("httpx").setLevel(logging.WARNING)
-        asyncio.run(run_bot(settings, *secrets))
+        asyncio.run(run_bot(settings, args.database_url, *secrets))
         return
 
     if args.command == "mcp":

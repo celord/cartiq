@@ -38,6 +38,7 @@ class MCPSettings:
 
 @dataclass(frozen=True)
 class BotSettings:
+    owner: str
     allowed_user_ids: frozenset[int]
     telegram_token_file: Path
     openrouter_key_file: Path
@@ -45,6 +46,7 @@ class BotSettings:
     mcp_url: str
     base_url: str
     model: str
+    fallback_model: str
     max_tokens: int
 
 
@@ -129,6 +131,7 @@ def load_bot_config(directory: str | Path) -> BotSettings:
     try:
         telegram = raw["telegram"]
         mcp = raw["mcp"]
+        owner = raw["owner"]
         llm = raw.get("llm", {})
         allowed = telegram["allowed_user_ids"]
         if (
@@ -147,10 +150,20 @@ def load_bot_config(directory: str | Path) -> BotSettings:
         )
         base_url = llm.get("base_url", "https://openrouter.ai/api/v1")
         model = llm.get("model", "qwen/qwen3.8-27b")
+        fallback_model = llm.get("fallback_model", "qwen/qwen3.8-max")
         max_tokens = llm.get("max_tokens", 1024)
         if any(
             not isinstance(value, str) or not value.strip()
-            for value in (token, key, mcp_token, url, base_url, model)
+            for value in (
+                owner,
+                token,
+                key,
+                mcp_token,
+                url,
+                base_url,
+                model,
+                fallback_model,
+            )
         ):
             raise ValueError("bot paths, URLs and model must be non-empty strings")
         if type(max_tokens) is not int or max_tokens <= 0:
@@ -158,6 +171,7 @@ def load_bot_config(directory: str | Path) -> BotSettings:
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"missing or invalid bot setting: {error}") from error
     return BotSettings(
+        owner.strip(),
         frozenset(allowed),
         _resolve(directory, token),
         _resolve(directory, key),
@@ -165,5 +179,6 @@ def load_bot_config(directory: str | Path) -> BotSettings:
         url,
         base_url,
         model,
+        fallback_model,
         max_tokens,
     )

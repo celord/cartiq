@@ -1,4 +1,8 @@
-"""Telegram Q&A, using an OpenAI-compatible LLM and an MCP client."""
+"""Telegram Q&A, using an OpenAI-compatible LLM and an MCP client.
+
+Conversation memory (``chat_turn``) lives in Postgres; questions are
+answered through the LLM tool loop against the MCP server.
+"""
 
 import asyncio
 import html
@@ -9,6 +13,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import psycopg
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -16,6 +21,16 @@ from cartiq.config import BotSettings
 
 logger = logging.getLogger(__name__)
 ERROR_MESSAGE = "No pude consultar tus compras ahora, intenta de nuevo."
+HELP_MESSAGE = (
+    "Pregúntame sobre tus compras. Por ejemplo:\n"
+    "• ¿Cuándo compré arroz?\n• ¿Cuánto gasté este mes?\n"
+    "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
+)
+
+COSTA_RICA = ZoneInfo("America/Costa_Rica")
+# Turns older than this are dropped from memory and pruned from the table.
+TURN_CUTOFF = "now() - interval '24 hours'"
+MEMORY_TURNS = 10
 
 
 def telegram_html(text: str) -> str:
@@ -61,6 +76,44 @@ def split_html(text: str, limit: int = 4096) -> list[str]:
     return chunks
 
 
+class ChatMemory:
+    """The last ~10 turns per chat, kept in Postgres for 24 hours."""
+
+    def __init__(self, database_url: str):
+        self.database_url = database_url
+
+    def history(self, chat_id: int) -> list[dict[str, str]]:
+        """Recent turns for one chat, oldest first, as LLM messages."""
+        with psycopg.connect(self.database_url) as conn:
+            rows = conn.execute(
+                f"""SELECT role, content FROM chat_turn
+                    WHERE chat_id = %s AND created_at > {TURN_CUTOFF}
+                    ORDER BY id DESC LIMIT %s""",
+                (chat_id, MEMORY_TURNS),
+            ).fetchall()
+        return [{"role": role, "content": content} for role, content in reversed(rows)]
+
+    def append_exchange(self, chat_id: int, question: str, answer: str) -> None:
+        """Atomically remember an exchange and prune expired and excess turns."""
+        with psycopg.connect(self.database_url) as conn:
+            conn.execute(
+                """INSERT INTO chat_turn (chat_id, role, content, created_at)
+                   VALUES (%s, 'user', %s, now()), (%s, 'assistant', %s, now())""",
+                (chat_id, question, chat_id, answer),
+            )
+            conn.execute(
+                f"""DELETE FROM chat_turn WHERE chat_id = %s AND
+                    (created_at <= {TURN_CUTOFF} OR id NOT IN
+                     (SELECT id FROM chat_turn WHERE chat_id = %s
+                      AND created_at > {TURN_CUTOFF} ORDER BY id DESC LIMIT %s))""",
+                (chat_id, chat_id, MEMORY_TURNS),
+            )
+
+    def clear(self, chat_id: int) -> None:
+        with psycopg.connect(self.database_url) as conn:
+            conn.execute("DELETE FROM chat_turn WHERE chat_id = %s", (chat_id,))
+
+
 class Bot:
     def __init__(
         self,
@@ -68,21 +121,28 @@ class Bot:
         llm_http: httpx.AsyncClient,
         telegram_http: httpx.AsyncClient,
         *,
+        database_url: str,
+        owner: str,
         telegram_token: str,
         openrouter_key: str,
         allowed_user_ids: set[int],
         base_url: str = "https://openrouter.ai/api/v1",
         model: str = "qwen/qwen3.8-27b",
+        fallback_model: str = "qwen/qwen3.8-max",
         max_tokens: int = 1024,
     ):
         self.mcp = mcp
         self.llm_http = llm_http
         self.telegram_http = telegram_http
         self.telegram_url = f"https://api.telegram.org/bot{telegram_token}"
+        self.database_url = database_url
+        self.owner = owner
+        self.memory = ChatMemory(database_url)
         self.openrouter_key = openrouter_key
         self.allowed_user_ids = allowed_user_ids
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.fallback_model = fallback_model
         self.max_tokens = max_tokens
 
     async def telegram(self, method: str, payload: dict):
@@ -95,7 +155,7 @@ class Bot:
             raise RuntimeError("Telegram API request failed")
         return data["result"]
 
-    async def answer(self, text: str) -> str:
+    async def answer(self, chat_id: int, text: str) -> str:
         tools = await self.mcp.list_tools()
         definitions = [
             {
@@ -108,14 +168,16 @@ class Bot:
             }
             for tool in tools.tools
         ]
-        today = datetime.now(ZoneInfo("America/Costa_Rica")).date()
+        today = datetime.now(COSTA_RICA).date()
         messages = [
             {
                 "role": "system",
                 "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras; usa palabras clave en español.",
             },
+            *self.memory.history(chat_id),
             {"role": "user", "content": text},
         ]
+        active_model = self.model
         for round_number in range(6):
             body = {
                 "model": self.model,
@@ -125,18 +187,13 @@ class Bot:
             }
             if round_number == 5:
                 body["tool_choice"] = "none"
-            response = await self.llm_http.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.openrouter_key}"},
-                json=body,
-            )
-            response.raise_for_status()
-            message = response.json()["choices"][0]["message"]
+            message, active_model = await self.complete(body, active_model)
             calls = message.get("tool_calls") or []
             if not calls:
                 content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise ValueError("empty LLM response")
+                self.memory.append_exchange(chat_id, text, content)
                 return content
             if round_number == 5:
                 raise ValueError("LLM exceeded tool round limit")
@@ -168,6 +225,74 @@ class Bot:
                 )
         raise ValueError("LLM exceeded tool round limit")
 
+    async def complete(self, body: dict, active_model: str) -> tuple[dict, str]:
+        models = [active_model, active_model]
+        if active_model != self.fallback_model:
+            models.append(self.fallback_model)
+        for attempt, model in enumerate(models):
+            try:
+                response = await self.llm_http.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {self.openrouter_key}"},
+                    json={**body, "model": model},
+                )
+                response.raise_for_status()
+                message = response.json()["choices"][0]["message"]
+                content = message.get("content")
+                if not message.get("tool_calls") and (
+                    not isinstance(content, str) or not content.strip()
+                ):
+                    raise ValueError("empty LLM response")
+                return message, model
+            except Exception as error:
+                status = (
+                    error.response.status_code
+                    if isinstance(error, httpx.HTTPStatusError)
+                    else None
+                )
+                logger.warning(
+                    "LLM attempt %s failed: %s, HTTP status %s",
+                    attempt + 1,
+                    type(error).__name__,
+                    status,
+                )
+                if attempt == len(models) - 1:
+                    raise
+        raise AssertionError("unreachable")
+
+    def status(self) -> str:
+        with psycopg.connect(self.database_url) as conn:
+            run = conn.execute(
+                "SELECT started_at, finished_at, processed_count, error_count FROM ingestion_run ORDER BY started_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+            invoices = conn.execute(
+                "SELECT count(*) FROM invoice WHERE owner = %s", (self.owner,)
+            ).fetchone()[0]
+            unmatched = conn.execute(
+                """SELECT count(*) FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
+                   LEFT JOIN product_match m ON m.invoice_id = l.invoice_id AND m.line_number = l.line_number
+                   WHERE i.owner = %s AND m.invoice_id IS NULL""",
+                (self.owner,),
+            ).fetchone()[0]
+            health = conn.execute(
+                "SELECT ok, problem FROM cabys_health WHERE id = 1"
+            ).fetchone()
+        run_text = (
+            f"{run[0].astimezone(COSTA_RICA):%Y-%m-%d %H:%M} (procesadas: {run[2]}, errores: {run[3]})"
+            if run
+            else "sin ejecuciones"
+        )
+        health_text = (
+            "sin comprobar"
+            if health is None
+            else (
+                "correcto"
+                if health[0]
+                else f"problema: {health[1] or 'desconocido'}"
+            )
+        )
+        return f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
+
     async def handle_update(self, update: dict) -> None:
         message = update.get("message") or {}
         chat = message.get("chat") or {}
@@ -180,10 +305,25 @@ class Bot:
             or not text.strip()
         ):
             return
-        if text.lstrip().startswith("/"):
-            return
         chat_id = chat["id"]
         try:
+            if text.lstrip().startswith("/"):
+                command = text.strip().split()[0].split("@")[0].lower()
+                if command == "/start":
+                    answer = HELP_MESSAGE
+                elif command == "/nuevo":
+                    self.memory.clear(chat_id)
+                    answer = "Conversación nueva iniciada."
+                elif command == "/estado":
+                    answer = self.status()
+                else:
+                    return
+                for chunk in split_html(telegram_html(answer)):
+                    await self.telegram(
+                        "sendMessage",
+                        {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"},
+                    )
+                return
             await self.telegram(
                 "sendChatAction", {"chat_id": chat_id, "action": "typing"}
             )
@@ -202,7 +342,7 @@ class Bot:
 
             task = asyncio.create_task(keep_typing())
             try:
-                answer = await self.answer(text)
+                answer = await self.answer(chat_id, text)
             finally:
                 task.cancel()
                 try:
@@ -242,7 +382,11 @@ class Bot:
 
 
 async def run_bot(
-    settings: BotSettings, telegram_token: str, openrouter_key: str, mcp_token: str
+    settings: BotSettings,
+    database_url: str,
+    telegram_token: str,
+    openrouter_key: str,
+    mcp_token: str,
 ) -> None:
     async with (
         httpx.AsyncClient(timeout=40) as telegram_http,
@@ -262,11 +406,14 @@ async def run_bot(
             session,
             llm_http,
             telegram_http,
+            database_url=database_url,
+            owner=settings.owner,
             telegram_token=telegram_token,
             openrouter_key=openrouter_key,
             allowed_user_ids=set(settings.allowed_user_ids),
             base_url=settings.base_url,
             model=settings.model,
+            fallback_model=settings.fallback_model,
             max_tokens=settings.max_tokens,
         )
         await bot.run()

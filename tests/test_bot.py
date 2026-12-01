@@ -5,6 +5,7 @@ from pathlib import Path
 
 import anyio
 import httpx
+import psycopg
 from test_mcp import client
 
 from cartiq.bot import Bot
@@ -20,6 +21,73 @@ def update(text="¿Cuándo compré arroz?", user=42, chat_type="private"):
             "text": text,
         }
     }
+
+
+def make_bot(session, llm_handler, telegram_handler, db, **overrides):
+    kwargs = {
+        "database_url": db,
+        "owner": "test-owner",
+        "telegram_token": "fake",
+        "openrouter_key": "fake",
+        "allowed_user_ids": {42},
+        **overrides,
+    }
+    return Bot(
+        session,
+        httpx.AsyncClient(transport=httpx.MockTransport(llm_handler)),
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)),
+        **kwargs,
+    )
+
+
+def echo_llm(requests, prefix="Respuesta"):
+    """LLM handler answering immediately; records request bodies."""
+
+    def llm(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": f"{prefix} {len(requests)}",
+                        }
+                    }
+                ]
+            },
+        )
+
+    return llm
+
+
+def recording_telegram(calls):
+    """Telegram handler recording (method, payload) pairs."""
+
+    def telegram_api(request):
+        payload = json.loads(request.content)
+        calls.append((request.url.path.rsplit("/", 1)[-1], payload))
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    return telegram_api
+
+
+def sent_texts(calls):
+    return [payload["text"] for method, payload in calls if method == "sendMessage"]
+
+
+def seed_turns(db, chat_id, contents, age="2 hours"):
+    # `age` is a test-controlled literal; it cannot be a bound parameter.
+    with psycopg.connect(db) as conn:
+        for index, content in enumerate(contents):
+            role = "user" if index % 2 == 0 else "assistant"
+            conn.execute(
+                f"""INSERT INTO chat_turn (chat_id, role, content, created_at)
+                    VALUES (%s, %s, %s, now() - interval '{age}')""",
+                (chat_id, role, content),
+            )
 
 
 def test_bot_answers_through_real_mcp(db):
@@ -55,26 +123,9 @@ def test_bot_answers_through_real_mcp(db):
             }
         return httpx.Response(200, json={"choices": [{"message": message}]})
 
-    def telegram_api(request):
-        telegram.append(
-            (request.url.path.rsplit("/", 1)[-1], json.loads(request.content))
-        )
-        return httpx.Response(200, json={"ok": True, "result": True})
-
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            bot = Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            )
+        async with client(db) as session:
+            bot = make_bot(session, llm, recording_telegram(telegram), db)
             await bot.handle_update(update())
 
     anyio.run(run)
@@ -92,28 +143,21 @@ def test_unauthorized_and_nonprivate_updates_are_silent(db):
         raise AssertionError("no external calls expected")
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(forbidden)) as http,
-        ):
-            bot = Bot(
-                session,
-                http,
-                http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            )
+        async with client(db) as session:
+            bot = make_bot(session, forbidden, forbidden, db)
             await bot.handle_update(update(user=99))
             await bot.handle_update(update(chat_type="group"))
-            await bot.handle_update(update(text="/start"))
-            await bot.handle_update(update(text="/nuevo"))
-            await bot.handle_update(update(text="/estado"))
+            await bot.handle_update(update(text="/start", user=99))
+            await bot.handle_update(update(text="/nuevo", user=99))
+            await bot.handle_update(update(text="/estado", user=99))
+            await bot.handle_update(update(text="/unknown"))
             await bot.handle_update(
                 {"message": {"chat": {"id": 42, "type": "private"}, "text": "hi"}}
             )
 
     anyio.run(run)
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM chat_turn").fetchone() == (0,)
 
 
 def test_long_markdown_reply_is_valid_html_and_split(db):
@@ -139,19 +183,8 @@ def test_long_markdown_reply_is_valid_html_and_split(db):
         return httpx.Response(200, json={"ok": True, "result": True})
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            await Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            ).handle_update(update())
+        async with client(db) as session:
+            await make_bot(session, llm, telegram_api, db).handle_update(update())
 
     anyio.run(run)
     replies = [entry["text"] for entry in sent if "text" in entry]
@@ -193,19 +226,8 @@ def test_five_tool_rounds_and_a_final_answer(db):
         return httpx.Response(200, json={"ok": True, "result": True})
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            await Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            ).handle_update(update())
+        async with client(db) as session:
+            await make_bot(session, llm, telegram_api, db).handle_update(update())
 
     anyio.run(run)
     assert len(requests) == 6
@@ -236,19 +258,8 @@ def test_long_poll_acknowledges_updates_and_answers_only_allowed(db):
         return httpx.Response(200, json={"ok": True, "result": True})
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            bot = Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            )
+        async with client(db) as session:
+            bot = make_bot(session, llm, telegram_api, db)
             offset = await bot.poll_once(None)
             assert offset == 12
             assert await bot.poll_once(offset) == 12
@@ -264,7 +275,7 @@ def test_long_poll_acknowledges_updates_and_answers_only_allowed(db):
 
 def test_bot_cli_rejects_empty_secret_without_disclosing_other_secrets(tmp_path):
     (tmp_path / "config.toml").write_text(
-        '[mcp]\nbearer_token_file = "mcp-token"\n[telegram]\nallowed_user_ids = [42]\n'
+        'owner = "test-owner"\n[mcp]\nbearer_token_file = "mcp-token"\n[telegram]\nallowed_user_ids = [42]\n'
     )
     (tmp_path / "mcp-token").write_text("mcp-test-secret")
     (tmp_path / "telegram-token").write_text("telegram-test-secret")
@@ -275,6 +286,8 @@ def test_bot_cli_rejects_empty_secret_without_disclosing_other_secrets(tmp_path)
             "-c",
             "from cartiq.cli import main; main()",
             "bot",
+            "--database-url",
+            "postgresql://cartiq@127.0.0.1:1/unused",
             "--config-dir",
             str(tmp_path),
         ],
@@ -323,19 +336,8 @@ def test_llm_cannot_execute_more_than_five_tool_rounds(db):
         return httpx.Response(200, json={"ok": True, "result": True})
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            await Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            ).handle_update(update())
+        async with client(db) as session:
+            await make_bot(session, llm, telegram_api, db).handle_update(update())
 
     anyio.run(run)
     assert len(requests) == 6
@@ -355,22 +357,93 @@ def test_reply_with_many_emoji_respects_telegram_limit(db):
         return httpx.Response(200, json={"ok": True, "result": True})
 
     async def run():
-        async with (
-            client(db) as session,
-            httpx.AsyncClient(transport=httpx.MockTransport(llm)) as llm_http,
-            httpx.AsyncClient(transport=httpx.MockTransport(telegram_api)) as tg_http,
-        ):
-            await Bot(
-                session,
-                llm_http,
-                tg_http,
-                telegram_token="fake",
-                openrouter_key="fake",
-                allowed_user_ids={42},
-            ).handle_update(update())
+        async with client(db) as session:
+            await make_bot(session, llm, telegram_api, db).handle_update(update())
 
     anyio.run(run)
     replies = [entry["text"] for entry in sent if "text" in entry]
     assert len(replies) == 2
     assert all(len(text.encode("utf-16-le")) // 2 <= 4096 for text in replies)
     assert "".join(replies) == "🛒" * 3000
+
+
+def test_memory_sends_previous_turns_and_persists_the_exchange(db):
+    requests = []
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, echo_llm(requests), recording_telegram(calls), db)
+            await bot.handle_update(update(text="¿Cuándo compré arroz?"))
+            await bot.handle_update(update(text="¿Y frijoles?"))
+
+    anyio.run(run)
+    assert [message["role"] for message in requests[1]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert requests[1]["messages"][1:] == [
+        {"role": "user", "content": "¿Cuándo compré arroz?"},
+        {"role": "assistant", "content": "Respuesta 1"},
+        {"role": "user", "content": "¿Y frijoles?"},
+    ]
+    assert sent_texts(calls) == ["Respuesta 1", "Respuesta 2"]
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT role, content FROM chat_turn WHERE chat_id = 42 ORDER BY id"
+        ).fetchall() == [
+            ("user", "¿Cuándo compré arroz?"),
+            ("assistant", "Respuesta 1"),
+            ("user", "¿Y frijoles?"),
+            ("assistant", "Respuesta 2"),
+        ]
+
+
+def test_memory_is_limited_to_ten_turns_within_24_hours(db):
+    seed_turns(db, 42, [f"reciente {index}" for index in range(12)])
+    seed_turns(db, 42, ["antiquísima"], age="25 hours")
+    requests = []
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, echo_llm(requests), recording_telegram(calls), db)
+            await bot.handle_update(update(text="¿Qué compré?"))
+
+    anyio.run(run)
+    history = requests[0]["messages"][1:-1]
+    assert [message["content"] for message in history] == [
+        f"reciente {index}" for index in range(2, 12)
+    ]
+    assert requests[0]["messages"][-1]["content"] == "¿Qué compré?"
+    with psycopg.connect(db) as conn:
+        # Old turns and excess history are pruned; the exchange is remembered.
+        assert conn.execute(
+            "SELECT count(*) FROM chat_turn WHERE chat_id = 42"
+        ).fetchone() == (10,)
+        assert conn.execute(
+            "SELECT count(*) FROM chat_turn WHERE content = 'antiquísima'"
+        ).fetchone() == (0,)
+
+
+def test_memory_is_kept_per_chat(db):
+    seed_turns(db, 7, ["compra secreta", "respuesta secreta"])
+    requests = []
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, echo_llm(requests), recording_telegram(calls), db)
+            await bot.handle_update(update(text="¿Qué compré?"))
+
+    anyio.run(run)
+    assert [message["role"] for message in requests[0]["messages"]] == [
+        "system",
+        "user",
+    ]
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM chat_turn WHERE chat_id = 7"
+        ).fetchone() == (2,)
