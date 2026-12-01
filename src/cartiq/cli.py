@@ -11,6 +11,7 @@ from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
 from cartiq.migrations import migrate
 from cartiq.pipeline import ingest, match_products
+from cartiq.worker import run_worker
 
 CONFIG_DIR_HELP = (
     "directory holding config.toml and the Gmail secret files "
@@ -93,6 +94,17 @@ def main() -> None:
     )
     check.add_argument("--config-dir", help=CONFIG_DIR_HELP)
     check.add_argument("--source-url", default=None, help=SOURCE_URL_HELP)
+    worker = commands.add_parser(
+        "worker",
+        help="run the scheduler: ingest and match every 30 min, weekly retry, "
+        "monthly CABYS check",
+    )
+    worker.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
+    worker.add_argument("--config-dir", help=CONFIG_DIR_HELP)
     args = parser.parse_args()
 
     migrate(args.database_url)
@@ -149,3 +161,9 @@ def main() -> None:
                 f"({result.load.added} added, {result.load.changed} changed, "
                 f"{result.load.retired} retired)."
             )
+    elif args.command == "worker":
+        try:
+            config = load_config(config_dir(args.config_dir))
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
+        run_worker(args.database_url, config)
