@@ -76,23 +76,34 @@ def load_config(directory: str | Path) -> Config:
 
     try:
         owner = str(raw["owner"]).strip()
-        store_labels = [str(label).strip() for label in raw["store_labels"]]
+        labels = raw.get("store_labels", [])
+        if not isinstance(labels, list):
+            raise ValueError(f"{path}: 'store_labels' must be a list")
+        store_labels = [str(label).strip() for label in labels]
     except KeyError as error:
         raise ValueError(f"{path}: missing required key {error}") from error
     except TypeError as error:
         raise ValueError(f"{path}: {error}") from error
     if not owner:
         raise ValueError(f"{path}: 'owner' must not be empty")
-    if not store_labels or not all(store_labels):
+    gmail = _parse_gmail(raw, directory, path)
+    if (gmail is not None and not store_labels) or not all(store_labels):
         raise ValueError(
             f"{path}: 'store_labels' must be a non-empty list of Gmail label names"
         )
     return Config(
         owner=owner,
         store_labels=tuple(store_labels),
-        gmail=_parse_gmail(raw, directory, path),
+        gmail=gmail,
         cabys_source_url=_parse_cabys_source_url(raw, path),
     )
+
+
+def load_cabys_source_url(directory: str | Path) -> str:
+    """Read CABYS settings independently of Gmail and owner settings."""
+    path = Path(directory).expanduser() / "config.toml"
+    with path.open("rb") as handle:
+        return _parse_cabys_source_url(tomllib.load(handle), path)
 
 
 def _parse_gmail(raw: dict, directory: Path, path: Path) -> GmailSettings | None:

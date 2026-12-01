@@ -353,7 +353,7 @@ def test_worker_command_wires_the_config_into_run_worker(db, tmp_path, monkeypat
     from cartiq.cli import main
 
     (tmp_path / "config.toml").write_text(
-        'owner = "dueno"\nstore_labels = ["facturas/walmart"]\n\n'
+        'owner = "dueno"\n\n'
         '[cabys]\nsource_url = "https://bccr.example.invalid/cabys.xlsx"\n',
         encoding="utf-8",
     )

@@ -5,7 +5,13 @@ from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL, CabysSourceError, check_cabys, load_cabys
 from cartiq.catalog import PriceSmartCatalog, WalmartCatalog
-from cartiq.config import config_dir, load_bot_config, load_config, load_mcp_config
+from cartiq.config import (
+    config_dir,
+    load_bot_config,
+    load_cabys_source_url,
+    load_config,
+    load_mcp_config,
+)
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
@@ -31,7 +37,7 @@ def resolve_source_url(args, parser) -> str:
     if from_env:
         return from_env
     try:
-        return load_config(config_dir(args.config_dir)).cabys_source_url
+        return load_cabys_source_url(config_dir(args.config_dir))
     except FileNotFoundError:
         return DEFAULT_SOURCE_URL
     except ValueError as error:

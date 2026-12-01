@@ -503,6 +503,17 @@ def test_load_command_reads_the_source_url_from_config(db, tmp_path):
         assert conn.execute("SELECT source_url FROM cabys_health").fetchone() == (url,)
 
 
+def test_load_command_needs_no_gmail_or_owner_settings(db, tmp_path):
+    with serving(build_cabys_xlsx([CAFE])) as (url, _):
+        (tmp_path / "config.toml").write_text(
+            f'[cabys]\nsource_url = "{url}"\n', encoding="utf-8"
+        )
+        result = run_configured_cli(db, tmp_path, "load-cabys")
+        assert result.returncode == 0, result.stderr
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT source_url FROM cabys_health").fetchone() == (url,)
+
+
 def test_flag_and_env_win_over_the_config_source_url(db, tmp_path):
     body = build_cabys_xlsx([CAFE])
     with serving(body) as (url, requests):
