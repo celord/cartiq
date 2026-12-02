@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.3/facturaElectronica">
+  <Clave>00000000000000000000000000000000000000000000000005</Clave>
+  <NumeroConsecutivo>00100001010000000005</NumeroConsecutivo>
+  <FechaEmision>2019-08-29T19:34:15-06:00</FechaEmision>
+  <Emisor><Nombre>PriceSmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3101231707</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><Codigo>0231200000000</Codigo><Cantidad>1.000</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>111222</UnidadMedidaComercial><Detalle>111222 Huevos Ficticios</Detalle><PrecioUnitario>3000.00000</PrecioUnitario><MontoTotal>3000.00000</MontoTotal><SubTotal>3000.00000</SubTotal><ImpuestoNeto>0.00000</ImpuestoNeto><MontoTotalLinea>3000.00000</MontoTotalLinea></LineaDetalle>
+    <LineaDetalle><NumeroLinea>2</NumeroLinea><Cantidad>1.000</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>333444</UnidadMedidaComercial><Detalle>333444 Atun Ficticio</Detalle><PrecioUnitario>6795.00000</PrecioUnitario><MontoTotal>6795.00000</MontoTotal><SubTotal>6795.00000</SubTotal><ImpuestoNeto>0.00000</ImpuestoNeto><MontoTotalLinea>6795.00000</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><TotalComprobante>9795.00000</TotalComprobante></ResumenFactura>
+</FacturaElectronica>

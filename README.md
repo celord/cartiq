@@ -1,1 +1,255 @@
 # cartiq
+
+## Local development
+
+Install [uv](https://docs.astral.sh/uv/) and Docker with the Compose plugin.
+Start PostgreSQL with `docker compose up -d`. The development database is
+available at `postgresql://cartiq:cartiq@localhost:5432/cartiq`; its credentials
+are for local development only. Data persists in a Docker volume.
+
+Run the integration tests with `uv run pytest`. They start an isolated real
+PostgreSQL container using testcontainers, so Docker must be running. The
+Gmail API is faked in tests; no credentials are needed. Test XML under
+`tests/fixtures/` is synthetic; `samples/` is private and ignored.
+
+For a local, one-message ingestion pass without Gmail, run:
+
+```sh
+uv run cartiq ingest --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq \
+  --owner local --xml tests/fixtures/walmart-factura.xml --message-id synthetic-1
+```
+
+`DATABASE_URL` can be used instead of `--database-url`. The command applies
+the SQL migrations before ingesting. This development mode uses an in-memory
+mailbox: labels are not persisted to Gmail, and the message ID must be
+supplied by the caller.
+
+## Gmail setup
+
+cartiq reads Invoice emails from one Gmail label per Store, as ynab_updater
+does, and labels each message `cartiq/processed` after ingesting it. Messages
+labelled `cartiq/processed` or `cartiq/error` are skipped. Setup is a one-time,
+manual process.
+
+1. **Google Cloud project**: in the [Google Cloud console](https://console.cloud.google.com/),
+   create a project and enable the **Gmail API** for it.
+2. **OAuth consent screen**: configure it as *External*, add your own Gmail
+   account as a test user, and allow the scope
+   `https://www.googleapis.com/auth/gmail.modify` (read messages and change
+   labels; cartiq never sends or deletes mail).
+3. **Credentials**: create an OAuth client ID of type *Desktop app*, download
+   the JSON file, and save it as `~/.config/cartiq/credentials.json`.
+4. **Config file**: create `~/.config/cartiq/config.toml`:
+
+   ```toml
+   owner = "your-name"
+   store_labels = ["facturas/walmart", "facturas/pricesmart"]
+
+   [gmail]
+   credentials_file = "credentials.json"   # relative to this directory
+   token_file = "token.json"               # written on first run
+   # scopes = [...]                        # optional; defaults to gmail.modify
+   ```
+
+5. **Permissions**: keep the secrets out of the repo and unreadable by others:
+
+   ```sh
+   chmod 700 ~/.config/cartiq
+   chmod 600 ~/.config/cartiq/credentials.json
+   ```
+
+6. **Gmail labels**: create one label per Store (e.g. `facturas/walmart`,
+   `facturas/pricesmart`) and, as in ynab_updater, a Gmail filter that applies
+   the label to incoming invoice emails. The names must match `store_labels`.
+   The `cartiq/processed` and `cartiq/error` labels are created automatically
+   on the first run.
+
+7. **First run**:
+
+   ```sh
+   uv run cartiq ingest --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+   ```
+
+   The first run opens a browser window for the OAuth consent and saves
+   `~/.config/cartiq/token.json` (chmod 600); later runs reuse and refresh it
+   without a browser. It applies the SQL migrations, then **backfills every
+   message already under the Store labels** — the full purchase history is
+   ingested on day one. Subsequent runs only pick up messages that carry
+   neither `cartiq/processed` nor `cartiq/error`; removing a label makes a
+   message eligible again.
+
+Notes:
+
+- `--owner` overrides the config `owner` for one run; the config value is the
+  default.
+- The config directory can be moved with `--config-dir` or the
+  `CARTIQ_CONFIG_DIR` environment variable (useful for containers, which
+  mount `~/.config/cartiq/` in).
+- Never commit anything from `~/.config/cartiq/`; it lives outside the
+  repository on purpose.
+
+## Product Matcher
+
+Run the Product Matcher (Walmart and PriceSmart) separately after ingestion:
+
+```sh
+uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+The matcher reuses cached products and leaves missing products and site errors
+unmatched. Missing products are retried after one week; site errors are retried
+on the next pass. Requests to the store
+sites are spaced approximately one second apart. Walmart lines are resolved
+by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
+`pid`) through `getProductsByKeyword`.
+
+## Worker
+
+After completing Gmail setup and the first OAuth run on the host, start the
+worker with `docker compose --profile worker up --build -d`. It applies
+migrations at startup, ingests and matches every 30 minutes, retries unmatched
+products weekly, and checks CABYS monthly or after ingestion finds an unknown
+code. Failures are logged and retried on a subsequent run; inspect them with
+`docker compose logs worker`. The worker mounts the config directory writable
+because Gmail tokens are refreshed there. Secret paths must be accessible
+inside that mount. Without a `[gmail]` section, matching and CABYS checks still
+run, but ingestion is disabled.
+
+## MCP search service
+
+Add the following to the existing `~/.config/cartiq/config.toml` (the top-level
+`owner` is the only owner the service can query):
+
+```toml
+[mcp]
+bearer_token_file = "mcp-token"
+```
+
+Generate a long random token into `~/.config/cartiq/mcp-token` and protect it
+with `chmod 600`. The path is relative to the config directory, or may be
+absolute. The MCP service reads the token from that file, not the environment
+or command line. Restart it after changing the file. The config directory is
+mounted read-only by Compose; paths inside the config must exist inside that
+mount.
+
+Apply migrations first with any ingestion, matching, or CABYS command (for
+example, `uv run cartiq match --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq`).
+Then start the optional service with `docker compose --profile mcp up --build -d`.
+Connect an MCP Streamable HTTP client to `http://localhost:8000/mcp` with
+`Authorization: Bearer <token>`; other Compose services can use
+`http://mcp:8000/mcp`. The port is bound to localhost. HTTP does not encrypt
+the token, so do not expose it to untrusted networks without TLS. The service
+does not run migrations and its queries use read-only transactions.
+
+`search_purchases` accepts optional Spanish keyword `query`, inclusive `from`
+and `to` dates (`YYYY-MM-DD`, Costa Rica local time), and a case-insensitive
+Store name substring. An omitted or empty query lists purchases. Results have
+at most 50 lines, with `has_more`, and preserve exact monetary values as
+strings alongside each Invoice's currency.
+
+`spending_summary` groups by `category`, `store`, or `month` and accepts the
+same optional date and Spanish keyword filters. `price_history` searches by a
+required Spanish keyword and optional Store. `get_invoice` returns the Invoice,
+its Gmail link and all of its lines. Each includes a `has_more` flag where
+applicable. `run_sql` accepts one SELECT and returns at most 50 rows; decimals
+are strings and bytea values are base64. It runs in a read-only transaction
+under the `cartiq_sql_reader` role, with owner-scoped row-level security and a
+one-second statement timeout. SQL functions and casts are restricted to a
+safe built-in allowlist; system schemas, locks, writes and multiple statements
+are not supported.
+
+Migration 022 creates the non-login reader role, so its migration user must
+have PostgreSQL `CREATEROLE` (or be a superuser) and own the application tables.
+It grants the role to the migration user; if MCP connects as a different user,
+an administrator must grant that user `cartiq_sql_reader` as well. Never grant
+the reader role access to additional sensitive tables, membership in other roles,
+or login/superuser/BYPASSRLS privileges.
+
+## Telegram bot
+
+Add these sections to `~/.config/cartiq/config.toml` alongside the `[mcp]`
+section above. Only the listed Telegram user IDs in private chats can use the
+bot; all other updates are ignored.
+
+```toml
+[telegram]
+allowed_user_ids = [123456789] # replace with your Telegram user ID
+token_file = "telegram-token"
+
+[llm]
+key_file = "openrouter.key"
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3.8-27b"
+fallback_model = "qwen/qwen3.8-max"
+max_tokens = 1024
+```
+
+Place the Telegram bot token, OpenRouter API key, and MCP bearer token in the
+corresponding files in `~/.config/cartiq/`, and protect them with `chmod 600`.
+Paths may be absolute or relative to the config directory; in Compose they
+must be accessible inside its read-only mount. Create a Telegram bot with
+BotFather and supply your own numeric user ID. Never put secrets in config,
+environment variables, or command-line arguments.
+
+Apply database migrations as described above, then run
+`docker compose --profile bot up --build -d`. This starts the bot and its MCP
+and Postgres dependencies. The bot uses Telegram long polling, so no inbound
+Telegram port is needed. To run locally instead, start MCP and run
+`uv run cartiq bot --database-url "$DATABASE_URL"`; `[mcp] url` defaults to `http://127.0.0.1:8000/mcp`
+and can be configured for a different endpoint. Compose overrides it with
+`CARTIQ_MCP_URL=http://mcp:8000/mcp`.
+
+The bot remembers the last 10 messages per chat for up to 24 hours. Use
+`/start` for examples, `/nuevo` to clear the conversation and `/estado` to
+check ingestion, unmatched lines and CABYS health. If the model fails or
+returns an empty response, the bot retries once and then uses `fallback_model`.
+
+## CABYS catalog
+
+Every Invoice Line carries a 13-digit CABYS code, so purchases can be grouped
+by category even without a Product Match. Load Hacienda's catalog from the
+BCCR xlsx once after setting up:
+
+```sh
+uv run cartiq load-cabys --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+The command downloads `cabys.source_url` from `config.toml` (default: the BCCR
+"Cabys 2025" workbook; override with `--source-url` or `CABYS_SOURCE_URL`), parses the
+`Catálogo` sheet (header on row 2), normalizes the messy tax column (`13%` →
+0.13, `Exento` → 0, `na` → NULL), and upserts the codes and their prefix
+hierarchy (level code lengths 1, 2, 3, 4, 5, 7, 9, 11, 13) in one transaction.
+Each load records a version stamp (SHA-256, Last-Modified, size, loaded_at) in
+`cabys_version`, marks codes missing from the new file as retired (never
+deleted, so old Invoice Lines keep their category), logs the added, changed and
+retired codes, and clears the `cabys_unknown` flag from Invoice Lines whose
+codes arrived. Invoice Lines with codes missing from the catalog are stored
+anyway, flagged with `cabys_unknown = true`.
+
+BCCR silently revises the same file in place. The worker checks monthly and
+when unknown codes arrive; to check manually:
+
+```sh
+uv run cartiq check-cabys --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+`check-cabys` compares the HEAD `Last-Modified` and size against the stamp,
+then the SHA-256 of the content, and reloads only when the file actually
+changed. A broken URL or non-xlsx content is recorded as a CABYS health problem
+in `cabys_health` (surfaced later in `/estado`) instead of corrupting the
+catalog.
+
+### Finding a new catalog file
+
+BCCR announces new CABYS versions as news communiqués; the current file is
+linked from CP-BCCR-015-2025:
+<https://www.bccr.fi.cr/cr/es/noticias/listado-de-noticias/2025/actualizacion-del-catalogo-de-bienes-y-servicios-cabys-2025.html>.
+When Hacienda publishes a new version, look for an "Actualización del catálogo
+de bienes y servicios (CABYS)" announcement in BCCR's news list, and set
+`[cabys] source_url` in `config.toml` to the new `.xlsx`. Restart the worker
+after changing its config. Note that the file URL
+embeds its publication date (`2025-04-01-…`) while its content is revised in
+place, and BCCR has moved URLs before — if `check-cabys` reports a broken
+source, find the new announcement and update the URL. Hacienda's public API
+(`https://api.hacienda.go.cr/fe/cabys?codigo=<13 digits>`) answers single-code
+lookups only and is not used for bulk loading.

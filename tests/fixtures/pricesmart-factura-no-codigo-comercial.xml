@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FacturaElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/facturaElectronica">
+  <Clave>00000000000000000000000000000000000000000000000006</Clave>
+  <NumeroConsecutivo>00100001010000000006</NumeroConsecutivo>
+  <FechaEmision>2025-08-24T16:32:10-06:00</FechaEmision>
+  <Emisor><Nombre>PriceSmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3101231707</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion></Receptor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>2139400000200</CodigoCABYS><Cantidad>1.000</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>555666</UnidadMedidaComercial><Detalle>555666 Papas Ficticias</Detalle><PrecioUnitario>7871.68000</PrecioUnitario><MontoTotal>7871.68000</MontoTotal><SubTotal>7871.68000</SubTotal><MontoTotalLinea>7871.68000</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1.00000</TipoCambio></CodigoTipoMoneda><TotalComprobante>7871.68000</TotalComprobante></ResumenFactura>
+</FacturaElectronica>
