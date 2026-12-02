@@ -150,7 +150,7 @@ strings alongside each Invoice's currency.
 `spending_summary` groups by `category`, `store`, or `month` and accepts the
 same optional date and Spanish keyword filters. `price_history` searches by a
 required Spanish keyword and optional Store. `get_invoice` returns the Invoice,
-its Gmail link and up to 50 lines. Each includes a `has_more` flag where
+its Gmail link and all of its lines. Each includes a `has_more` flag where
 applicable. `run_sql` accepts one SELECT and returns at most 50 rows; decimals
 are strings and bytea values are base64. It runs in a read-only transaction
 under the `cartiq_sql_reader` role, with owner-scoped row-level security and a
