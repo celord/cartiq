@@ -1,0 +1,5 @@
+version: 2
+secret:
+  ignored_matches:
+    - name: PriceSmart public Bloomreach auth key
+      match: ev7libhybjg5h1d1
