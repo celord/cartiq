@@ -157,7 +157,8 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                        commercial_code_type, commercial_code, description, quantity,
                        unit, unit_price, tax_rate, tax_amount, line_total, cabys_unknown)
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                       NOT EXISTS (SELECT 1 FROM cabys_category WHERE code = %s))""",
+                       %s::text IS NOT NULL AND NOT EXISTS
+                       (SELECT 1 FROM cabys_category WHERE code = %s))""",
                     (
                         invoice_id,
                         line.number,
@@ -171,6 +172,7 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                         line.tax_rate,
                         line.tax_amount,
                         line.total,
+                        line.cabys,
                         line.cabys,
                     ),
                 )

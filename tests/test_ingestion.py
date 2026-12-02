@@ -208,6 +208,57 @@ def test_mensaje_hacienda_is_ignored(db):
     assert mailbox.labels["message-1"] == {"cartiq/processed"}
 
 
+def test_v43_invoice_reads_cabys_from_codigo_and_item_number_as_code(db):
+    mailbox = FakeMailbox([Message("message-1", fixture("pricesmart-factura-v43.xml"))])
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        lines = conn.execute(
+            "SELECT line_number, cabys_code, commercial_code_type, commercial_code,"
+            " description, cabys_unknown FROM invoice_line ORDER BY line_number"
+        ).fetchall()
+        # v4.3 makes the currency block optional; absent means colones.
+        assert conn.execute("SELECT currency FROM invoice").fetchone() == ("CRC",)
+    # Line 1 carries its CABYS in v4.3's <Codigo>; line 2 predates CABYS
+    # entirely. Without CodigoComercial, PriceSmart's item number
+    # (UnidadMedidaComercial) is the commercial code (Tipo 01 = pid).
+    assert lines == [
+        (1, "0231200000000", "01", "111222", "Huevos Ficticios", True),
+        (2, None, "01", "333444", "Atun Ficticio", False),
+    ]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_line_without_codigo_comercial_uses_the_item_number(db):
+    mailbox = FakeMailbox(
+        [Message("message-1", fixture("pricesmart-factura-no-codigo-comercial.xml"))]
+    )
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute(
+            "SELECT cabys_code, commercial_code_type, commercial_code FROM invoice_line"
+        ).fetchall() == [("2139400000200", "01", "555666")]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
+def test_nota_de_credito_is_skipped_not_an_error(db):
+    mailbox = FakeMailbox(
+        [Message("message-1", fixture("pricesmart-nota-credito.xml"))]
+    )
+
+    ingest(db, mailbox, owner="test-owner")
+
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (0,)
+        assert conn.execute(
+            "SELECT processed_count, error_count FROM ingestion_run"
+        ).fetchall() == [(0, 0)]
+    assert mailbox.labels["message-1"] == {"cartiq/processed"}
+
+
 def test_unknown_issuer_is_stored_without_catalog_adapter(db):
     mailbox = FakeMailbox([Message("message-1", fixture("unknown-issuer-factura.xml"))])
 

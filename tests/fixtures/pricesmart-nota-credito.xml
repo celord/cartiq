@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NotaCreditoElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.3/notaCreditoElectronica">
+  <Clave>00000000000000000000000000000000000000000000000007</Clave>
+  <NumeroConsecutivo>00100001030000000007</NumeroConsecutivo>
+  <FechaEmision>2023-06-07T19:27:23-06:00</FechaEmision>
+  <Emisor><Nombre>PriceSmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3101231707</Numero></Identificacion></Emisor>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><Codigo>4526600000000</Codigo><Cantidad>1.000</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>777888</UnidadMedidaComercial><Detalle>777888 Impresora Ficticia</Detalle><PrecioUnitario>1000.00000</PrecioUnitario><MontoTotal>1000.00000</MontoTotal><SubTotal>1000.00000</SubTotal><MontoTotalLinea>1000.00000</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1.00000</TipoCambio></CodigoTipoMoneda><TotalComprobante>1000.00000</TotalComprobante></ResumenFactura>
+</NotaCreditoElectronica>
