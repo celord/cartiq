@@ -57,9 +57,7 @@ def test_parse_all_sample_invoices(sample_xml_files):
         )
 
     if skipped_files:
-        pytest.skip(
-            f"Skipped {len(skipped_files)} file(s) as NotAnInvoice"
-        )
+        pytest.skip(f"Skipped {len(skipped_files)} file(s) as NotAnInvoice")
 
     # If we get here, all files parsed successfully
     pytest.skip("All files parsed successfully (no assertions needed)")
