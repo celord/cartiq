@@ -1,0 +1,23 @@
+[repos]
+[[repo]]
+repo = "https://github.com/pre-commit/pre-commit-hooks"
+rev = "v4.6.0"
+hooks = [[hook]]
+name = "Check for added large files"
+hook.id = "large-files"
+hook.language = "pygrep"
+args = ["--file", "--exit-code", "-g", "^(?!.*__pycache__|.*\.pyc$).*$"]
+
+[[repo]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "v0.6.9"
+hooks = [[hook]]
+name = "ruff check"
+hook.id = "ruff"
+hook.type = "ruff"
+args = ["check", "--fix"]
+
+[[repo]]
+hook.id = "ruff-format"
+hook.type = "ruff"
+args = ["format"]
