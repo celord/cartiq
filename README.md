@@ -10,7 +10,9 @@ are for local development only. Data persists in a Docker volume.
 Run the integration tests with `uv run pytest`. They start an isolated real
 PostgreSQL container using testcontainers, so Docker must be running. The
 Gmail API is faked in tests; no credentials are needed. Test XML under
-`tests/fixtures/` is synthetic; `samples/` is private and ignored.
+`tests/fixtures/` is synthetic; `samples/` is private and ignored. An opt-in
+test (`tests/test_real_samples.py`) parses all XMLs under `samples/` and fails
+on any exception to catch regressions in the parser.
 
 For a local, one-message ingestion pass without Gmail, run:
 
