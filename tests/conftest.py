@@ -7,7 +7,7 @@ from cartiq.migrations import migrate
 
 @pytest.fixture(scope="session")
 def database_url():
-    with PostgresContainer("pgvector/pgvector:pg16", driver=None) as postgres:
+    with PostgresContainer("pgvector/pgvector:pg16-trixie", driver=None) as postgres:
         yield postgres.get_connection_url()
 
 

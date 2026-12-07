@@ -447,3 +447,50 @@ def test_memory_is_kept_per_chat(db):
         assert conn.execute(
             "SELECT count(*) FROM chat_turn WHERE chat_id = 7"
         ).fetchone() == (2,)
+
+
+MARKUP = (
+    "<tool_call>\n<function=search_purchases>\n<parameter=query>\nleche\n"
+    "</parameter>\n</function>\n</tool_call>\n<tool_call>"
+)
+
+
+def test_tool_call_markup_as_text_is_retried_never_sent(db):
+    """The model sometimes writes its tool call as Qwen XML in `content`."""
+    models = []
+
+    def llm(request):
+        body = json.loads(request.content)
+        models.append(body["model"])
+        content = MARKUP if len(models) < 3 else "Gastaste ₡1.000 en lácteos."
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": content}}]},
+        )
+
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, llm, recording_telegram(calls), db)
+            await bot.handle_update(update("¿cuánto gasté en lácteos?"))
+
+    anyio.run(run)
+    texts = sent_texts(calls)
+    assert texts == ["Gastaste ₡1.000 en lácteos."]
+    assert all("<tool_call>" not in text for text in texts)
+    # Two tries on the main model, then the fallback model answers.
+    assert len(models) == 3 and models[2] != models[0]
+
+
+def test_system_prompt_points_category_questions_at_semantic_search(db):
+    requests = []
+
+    async def run():
+        async with client(db) as session:
+            await make_bot(
+                session, echo_llm(requests), recording_telegram([]), db
+            ).handle_update(update())
+
+    anyio.run(run)
+    assert "semantic_search" in requests[0]["messages"][0]["content"]

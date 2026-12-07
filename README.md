@@ -3,7 +3,7 @@
 ## Local development
 
 Install [uv](https://docs.astral.sh/uv/) and Docker with the Compose plugin.
-Start PostgreSQL with `docker compose up -d`. It runs the `pgvector/pgvector:pg16`
+Start PostgreSQL with `docker compose up -d`. It runs the `pgvector/pgvector:pg16-trixie`
 image (PostgreSQL 16 with the `vector` extension; an existing `postgres:16`
 volume works unchanged). The development database is
 available at `postgresql://cartiq:cartiq@localhost:5432/cartiq`; its credentials
@@ -323,7 +323,7 @@ lookups only and is not used for bulk loading.
 
 Migration `026_embeddings.sql` enables the pgvector `vector` extension, so the
 database must run an image that ships it (Compose and the tests use
-`pgvector/pgvector:pg16`). Each Catalog Product gets a nullable
+`pgvector/pgvector:pg16-trixie`). Each Catalog Product gets a nullable
 `embedding halfvec(2048)` column: the embedding of its name, brand and size,
 indexed with HNSW and `halfvec_cosine_ops` (cosine distance, `<=>`).
 

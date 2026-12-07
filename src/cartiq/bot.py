@@ -19,6 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from cartiq.config import BotSettings
 from cartiq.timezone import COSTA_RICA
 
+TOOL_MARKUP = re.compile(r"<tool_call>|<function=")
 logger = logging.getLogger(__name__)
 ERROR_MESSAGE = "No pude consultar tus compras ahora, intenta de nuevo."
 HELP_MESSAGE = (
@@ -171,7 +172,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras; usa palabras clave en español.",
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos.",
             },
             *self.memory.history(chat_id),
             {"role": "user", "content": text},
@@ -242,6 +243,10 @@ class Bot:
                     not isinstance(content, str) or not content.strip()
                 ):
                     raise ValueError("empty LLM response")
+                if not message.get("tool_calls") and TOOL_MARKUP.search(content):
+                    # The provider failed to parse a tool call the model wrote
+                    # as text; retry rather than send the markup to the user.
+                    raise ValueError("tool call returned as text")
                 return message, model
             except Exception as error:
                 status = (
