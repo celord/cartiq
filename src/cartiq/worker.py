@@ -39,8 +39,8 @@ from cartiq.catalog import PriceSmartCatalog, StoreCatalog, WalmartCatalog
 from cartiq.config import Config, GmailSettings
 from cartiq.embeddings import (
     EmbeddingClient,
-    OpenRouterEmbeddings,
     embed_catalog_products,
+    embedding_client,
 )
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import HttpSource, UrllibHttpSource
@@ -167,18 +167,9 @@ class Worker:
 
 def _embedder(config: Config) -> EmbeddingClient | None:
     """An OpenRouter client when the key file exists; else warn and skip."""
-    settings = config.embeddings
-    if settings is None:
-        return None
-    if not settings.key_file.is_file():
-        logger.warning(
-            "No embedding key file at %s: the worker will not embed Catalog "
-            "Products; add it to enable semantic search",
-            settings.key_file,
-        )
-        return None
-    key = settings.key_file.read_text(encoding="utf-8").strip()
-    return OpenRouterEmbeddings(settings.base_url, key, model=settings.model)
+    return embedding_client(
+        config.embeddings, "the worker will not embed Catalog Products"
+    )
 
 
 def wrap_job(job_id: str, func: Callable[[], Any]) -> Callable[[], None]:

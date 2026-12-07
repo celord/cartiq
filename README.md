@@ -154,6 +154,18 @@ Store name substring. An omitted or empty query lists purchases. Results have
 at most 50 lines, with `has_more`, and preserve exact monetary values as
 strings alongside each Invoice's currency.
 
+`semantic_search` finds purchases by meaning when keywords miss (for example,
+`lácteos` finds a matched "Leche entera"). It takes a required `query` and the
+same optional `from`, `to` and `store` filters, embeds the query in Python and
+ranks owner-scoped purchases by cosine distance to their Catalog Product
+embedding (`distance`, a decimal string; smaller is closer). Only lines
+matched to an embedded Catalog Product are ranked, so keep using
+`search_purchases` for keyword search over every line. Results have at most 50
+lines with `has_more`. The service reads the `[llm]` `key_file` (and optional
+`base_url`, `embedding_model`) from the read-only config mount; without that
+file it logs a warning and `semantic_search` returns an error pointing to
+`search_purchases`. Each call sends the query text to the embedding endpoint.
+
 `spending_summary` groups by `category`, `store`, or `month` and accepts the
 same optional date and Spanish keyword filters. `price_history` searches by a
 required Spanish keyword and optional Store. `get_invoice` returns the Invoice,

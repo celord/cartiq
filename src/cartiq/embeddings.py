@@ -6,7 +6,9 @@ stored vector is the model's Matryoshka prefix: the first ``DIMENSIONS``
 values, re-normalized (migration 026).
 """
 
+import logging
 import math
+from pathlib import Path
 from typing import Protocol
 
 import httpx
@@ -57,6 +59,29 @@ class OpenRouterEmbeddings:
                 f"asked for {len(texts)} embeddings, received {len(vectors)}"
             )
         return vectors
+
+
+class _KeyFileSettings(Protocol):
+    base_url: str
+    key_file: Path
+    model: str
+
+
+def embedding_client(
+    settings: _KeyFileSettings | None, consequence: str
+) -> EmbeddingClient | None:
+    """An OpenRouter client from the ``[llm]`` key file; warn and skip if absent."""
+    if settings is None:
+        return None
+    if not settings.key_file.is_file():
+        logging.getLogger(__name__).warning(
+            "No embedding key file at %s: %s; add it to enable semantic search",
+            settings.key_file,
+            consequence,
+        )
+        return None
+    key = settings.key_file.read_text(encoding="utf-8").strip()
+    return OpenRouterEmbeddings(settings.base_url, key, model=settings.model)
 
 
 def prefix(vector: list[float]) -> list[float]:

@@ -51,6 +51,7 @@ class Config:
 class MCPSettings:
     owner: str
     bearer_token_file: Path
+    embeddings: EmbeddingSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -194,7 +195,9 @@ def load_mcp_config(directory: str | Path) -> MCPSettings:
     except (KeyError, TypeError) as error:
         raise ValueError(f"{path}: missing or invalid MCP setting: {error}") from error
     return MCPSettings(
-        owner=owner.strip(), bearer_token_file=_resolve(directory, token_file)
+        owner=owner.strip(),
+        bearer_token_file=_resolve(directory, token_file),
+        embeddings=_parse_embeddings(raw, directory, path),
     )
 
 
