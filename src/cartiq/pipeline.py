@@ -37,13 +37,20 @@ def match_products(
 
     for invoice_id, line_number, store_id, adapter_name, code_type, code in lines:
         catalog = catalogs.get(adapter_name)
-        if catalog is None:
-            continue
-        try:
-            key = catalog.lookup_key(code_type, code)
-        except ValueError:
-            key = None
+        key = None
+        if catalog is not None:
+            try:
+                key = catalog.lookup_key(code_type, code)
+            except ValueError:
+                key = None
         if key is None:
+            # No code to look up: the code path is done; the text/LLM
+            # fallback (issue #34) may still match this line.
+            with psycopg.connect(database_url) as conn:
+                conn.execute(
+                    "UPDATE invoice_line SET match_attempted_at = %s WHERE invoice_id = %s AND line_number = %s",
+                    (now, invoice_id, line_number),
+                )
             continue
         with psycopg.connect(database_url) as conn:
             product = conn.execute(

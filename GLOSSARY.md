@@ -8,7 +8,7 @@
 
 **Catalog Product** — A product as the Store's own website describes it, with a readable name.
 
-**Product Match** — The link between an Invoice Line and the Catalog Product it refers to.
+**Product Match** — The link between an Invoice Line and the Catalog Product it refers to, found either by the line's commercial code (`method = 'code'`) or, as a fallback, by an LLM choosing among the nearest cached Catalog Products of the same Store (`method = 'llm'`).
 
 **Product Matcher** — The component that finds Product Matches by querying a Store's website through its undocumented internal endpoints (e.g. Walmart CR's GraphQL).
 

@@ -24,6 +24,7 @@ coalesce into one, and the executor runs a single job at a time.
 
 import functools
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -42,6 +43,7 @@ from cartiq.embeddings import (
     OpenRouterEmbeddings,
     embed_catalog_products,
 )
+from cartiq.fallback import DEFAULT_LIMIT, Chooser, LLMChooser, match_fallback
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import HttpSource, UrllibHttpSource
 from cartiq.mailbox import Mailbox
@@ -75,6 +77,9 @@ class Worker:
         mailbox_factory: Callable[[], Mailbox] | None = None,
         now: Callable[[], datetime] | None = None,
         embedder: EmbeddingClient | None = None,
+        chooser: Chooser | None = None,
+        fallback_limit: int = DEFAULT_LIMIT,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.database_url = database_url
         self.owner = owner
@@ -89,6 +94,9 @@ class Worker:
         self.ingest_configured = mailbox_factory is not None or gmail is not None
         self.now = now if now is not None else (lambda: datetime.now(UTC))
         self.embedder = embedder
+        self.chooser = chooser
+        self.fallback_limit = fallback_limit
+        self.sleep = sleep
 
     @classmethod
     def from_config(cls, database_url: str, config: Config) -> "Worker":
@@ -99,6 +107,8 @@ class Worker:
             gmail=config.gmail,
             cabys_source_url=config.cabys_source_url,
             embedder=_embedder(config),
+            chooser=_chooser(config),
+            fallback_limit=config.fallback_limit,
         )
 
     def run_ingest(self) -> None:
@@ -122,6 +132,21 @@ class Worker:
         match_products(self.database_url, self.catalogs, now=self.now())
         if self.embedder is None:
             return
+        if self.chooser is not None:
+            try:
+                count = match_fallback(
+                    self.database_url,
+                    self.embedder,
+                    self.chooser,
+                    now=self.now(),
+                    limit=self.fallback_limit,
+                    sleep=self.sleep,
+                )
+            except Exception:
+                logger.exception("Fallback matching failed; retried next pass")
+            else:
+                if count:
+                    logger.info("Matched %s Invoice Lines by text/LLM", count)
         try:
             count = embed_catalog_products(self.database_url, self.embedder)
         except Exception:
@@ -179,6 +204,15 @@ def _embedder(config: Config) -> EmbeddingClient | None:
         return None
     key = settings.key_file.read_text(encoding="utf-8").strip()
     return OpenRouterEmbeddings(settings.base_url, key, model=settings.model)
+
+
+def _chooser(config: Config) -> Chooser | None:
+    """The LLM chooser, sharing the ``[llm]`` endpoint and key file."""
+    settings = config.embeddings
+    if settings is None or not settings.key_file.is_file():
+        return None
+    key = settings.key_file.read_text(encoding="utf-8").strip()
+    return LLMChooser(settings.base_url, key, model=settings.matcher_model)
 
 
 def wrap_job(job_id: str, func: Callable[[], Any]) -> Callable[[], None]:

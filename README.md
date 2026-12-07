@@ -107,6 +107,31 @@ sites are spaced approximately one second apart. Walmart lines are resolved
 by EAN through the VTEX catalog; PriceSmart lines by item number (Bloomreach
 `pid`) through `getProductsByKeyword`.
 
+### Text/LLM fallback
+
+Lines the code matcher could not match (or that carry no usable code) get a
+second chance in the worker's match job. The line description is embedded and
+compared against the cached, embedded Catalog Products of the same Store; when
+the nearest has cosine similarity of at least 0.55, the LLM is shown the line,
+its CABYS Category, quantity and unit price, up to 10 other descriptions from
+the same Invoice and the 5 nearest candidates, and must answer with one of
+their ids and a confidence. Only an answer with confidence of at least 0.85 is
+stored, as a Product Match with `method = 'llm'`; anything else leaves the line
+unmatched. The Store sites are never searched: coverage grows as code matches
+cache more products. Each decided line is retried after one week
+(`invoice_line.fallback_attempted_at`); an embedding or LLM outage is retried
+on the next pass. Configure it in `config.toml`:
+
+```toml
+[llm]
+matcher_model = "qwen/qwen3.8-27b"  # default; uses the same base_url and key_file
+
+[matcher]
+fallback_limit = 50  # Invoice Lines per pass, default 50
+```
+
+At most one LLM call is made per line, about one second apart.
+
 ## Worker
 
 After completing Gmail setup and the first OAuth run on the host, start the
@@ -120,7 +145,9 @@ inside that mount. Without a `[gmail]` section, matching and CABYS checks still
 run, but ingestion is disabled. After each match pass the worker embeds new
 Catalog Products (see [Semantic search storage](#semantic-search-storage)); an
 embedding outage is logged and retried on the next pass. Without the `[llm]`
-key file the worker logs a warning and does not embed.
+key file the worker logs a warning and does not embed. After embedding, the
+worker runs the [text/LLM fallback](#textllm-fallback) for unmatched lines;
+it needs the same `[llm]` key file and never fails the match job.
 
 ## MCP search service
 
