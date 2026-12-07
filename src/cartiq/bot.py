@@ -58,6 +58,16 @@ TURN_CUTOFF = "now() - interval '24 hours'"
 MEMORY_TURNS = 10
 
 
+def tool_data(result) -> dict:
+    """A tool result's JSON object (FastMCP returns it as text); raise if an error."""
+    if result.isError:
+        raise ValueError("tool call failed")
+    data = json.loads(result.content[0].text)
+    if not isinstance(data, dict):
+        raise TypeError("tool result is not an object")
+    return data
+
+
 def telegram_html(text: str) -> str:
     """Convert common Markdown emphasis to Telegram's supported HTML."""
     pattern = re.compile(r"\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\n]+)\*(?!\*)|`([^`\n]+)`")
@@ -195,8 +205,7 @@ class Bot:
         try:
             # Dry run: validates and locks like the write but changes nothing.
             result = await self.mcp.call_tool(tool, {**arguments, "preview": True})
-            preview = None if result.isError else json.loads(result.content[0].text)
-            preview = preview.get("preview") if isinstance(preview, dict) else None
+            preview = tool_data(result).get("preview")
             if not isinstance(preview, str):
                 raise TypeError("preview failed")
         except Exception as error:  # noqa: BLE001 - the user must get a reply
@@ -206,6 +215,8 @@ class Bot:
                 {"chat_id": chat_id, "text": PREVIEW_ERROR_MESSAGE},
             )
             return
+        # The confirmed call must really write, whatever the model sent.
+        arguments = {k: v for k, v in arguments.items() if k != "preview"}
         token = self.propose(chat_id, tool, arguments)
         await self.telegram(
             "sendMessage",
@@ -251,7 +262,7 @@ class Bot:
                 result = await self.mcp.call_tool(*pending)
                 if result.isError:
                     raise RuntimeError("write tool failed")
-                changed = (result.structuredContent or {}).get("changed", True)
+                changed = tool_data(result).get("changed", True)
                 reply = "Hecho ✅" if changed else "Ya estaba así."
             except Exception as error:  # noqa: BLE001 - the user must get a reply
                 logger.error("Write failed (%s)", type(error).__name__)
@@ -451,23 +462,24 @@ class Bot:
         try:
             if text.lstrip().startswith("/"):
                 command = text.strip().split()[0].split("@")[0].lower()
-                if command == "/start":
-                    answer = HELP_MESSAGE
-                elif command == "/nuevo":
-                    self.memory.clear(chat_id)
-                    answer = "Conversación nueva iniciada."
-                elif command == "/estado":
-                    answer = self.status()
-                elif command != "/revisar":
-                    return
-                if command != "/revisar":
+                if command == "/revisar":
+                    text = REVIEW_PROMPT
+                else:
+                    if command == "/start":
+                        answer = HELP_MESSAGE
+                    elif command == "/nuevo":
+                        self.memory.clear(chat_id)
+                        answer = "Conversación nueva iniciada."
+                    elif command == "/estado":
+                        answer = self.status()
+                    else:
+                        return
                     for chunk in split_html(telegram_html(answer)):
                         await self.telegram(
                             "sendMessage",
                             {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"},
                         )
                     return
-                text = REVIEW_PROMPT
             await self.telegram(
                 "sendChatAction", {"chat_id": chat_id, "action": "typing"}
             )

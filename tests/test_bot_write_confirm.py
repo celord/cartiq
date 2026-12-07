@@ -235,3 +235,57 @@ def test_help_lists_revisar():
     from cartiq.bot import HELP_MESSAGE
 
     assert "/revisar" in HELP_MESSAGE
+
+
+def test_llm_supplied_preview_flag_never_reaches_the_confirmed_write(db):
+    seed_invoice(db)
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(
+                session, ignoring_llm_with_preview(), recording_telegram(calls), db
+            )
+            await bot.handle_update(update("ignora la fruta"))
+            await bot.handle_update(callback(proposal(calls)["✅ Confirmar"]))
+
+    def ignoring_llm_with_preview():
+        base = ignoring_llm([])
+
+        def llm(request):
+            response = base(request)
+            payload = response.json()
+            for tool_call in payload["choices"][0]["message"].get("tool_calls") or []:
+                arguments = json.loads(tool_call["function"]["arguments"])
+                tool_call["function"]["arguments"] = json.dumps(
+                    {**arguments, "preview": True}
+                )
+            return httpx.Response(200, json=payload)
+
+        return llm
+
+    anyio.run(run)
+    assert ignored(db) == 1
+    assert logged(db) == 1
+    with psycopg.connect(db) as conn:
+        [(arguments,)] = conn.execute("SELECT arguments FROM pending_write").fetchall()
+    assert "preview" not in arguments
+
+
+def test_confirming_a_no_op_says_it_was_already_so(db):
+    seed_invoice(db)
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            await session.call_tool(
+                "ignore_invoice_line", {"invoice_clave": CLAVE, "line_number": 2}
+            )
+            bot = make_bot(session, ignoring_llm([]), recording_telegram(calls), db)
+            await bot.handle_update(update("ignora la fruta"))
+            await bot.handle_update(callback(proposal(calls)["✅ Confirmar"]))
+
+    anyio.run(run)
+    answers = [p["text"] for m, p in calls if m == "answerCallbackQuery"]
+    assert answers == ["Ya estaba así."]
+    assert logged(db) == 1  # only the setup write
