@@ -193,6 +193,18 @@ the same key for the same item bought at different Stores (a Canonical
 Product, `c<id>`), the matched Catalog Product (`p<id>`) when ungrouped, or
 `null` for an unmatched line.
 
+`compare_prices` compares what the owner paid for a product across Stores. It
+takes a required Spanish keyword `query` (same matching as `search_purchases`)
+and an optional Store name substring that only selects which product groups are
+found. Each group (`product_group`, `name`) lists, per Store, the `latest` and
+`lowest` unit price paid with its `date`, `currency` and, when the Catalog
+Product's size parses (`kg`, `g`, `L`, `ml`, units), a `price_per` price per
+1 kg, 1 L or unit; the size is omitted otherwise. `cross_store` is true when the
+group was bought at more than one Store; an ungrouped product reports
+`false` with its single-Store prices. Prices come only from the owner's
+Invoice Lines (ignored lines are excluded, pinned lines count with their pinned
+product), never from cached catalog prices. At most 50 groups, with `has_more`.
+
 `semantic_search` finds purchases by meaning when keywords miss (for example,
 `lácteos` finds a matched "Leche entera"). It takes a required `query` and the
 same optional `from`, `to` and `store` filters, embeds the query in Python and

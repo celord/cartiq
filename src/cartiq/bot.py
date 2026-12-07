@@ -27,6 +27,7 @@ ERROR_MESSAGE = "No pude consultar tus compras ahora, intenta de nuevo."
 HELP_MESSAGE = (
     "Pregúntame sobre tus compras. Por ejemplo:\n"
     "• ¿Cuándo compré arroz?\n• ¿Cuánto gasté este mes?\n"
+    "• ¿Dónde está más barata la leche?\n"
     "• Ignora la línea 2 de esa factura\n• Esa línea es Arroz Tío Pelón\n"
     "Los cambios se aplican solo cuando tocas ✅ Confirmar; 📌 marca un producto "
     "fijado y 🚫 una línea ignorada.\n"
@@ -279,7 +280,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos."
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño)."
                 + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),

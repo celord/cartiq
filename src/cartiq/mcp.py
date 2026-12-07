@@ -22,6 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from cartiq.embeddings import EmbeddingClient, EmbeddingError
+from cartiq.grouping import parse_size
 from cartiq.pipeline import NOT_IGNORED
 from cartiq.sql_security import validate_select
 from cartiq.timezone import COSTA_RICA
@@ -72,6 +73,20 @@ def keyword_filter():
            OR to_tsvector('spanish', lower(unaccent(coalesce(text, ''))))
               @@ plainto_tsquery('spanish', lower(unaccent(%s)))
     ))""")
+
+
+_STANDARD_UNITS = {"g": ("kg", Decimal(1000)), "ml": ("L", Decimal(1000))}
+
+
+def price_per_standard_unit(price: Decimal, size: str | None) -> dict | None:
+    """Price per 1 kg, 1 L or 1 unit from a Catalog Product's size, if known."""
+    parsed = parse_size(size)
+    if parsed is None or parsed[0] <= 0:
+        return None
+    amount, unit = Decimal(str(parsed[0])), parsed[1]
+    label, scale = _STANDARD_UNITS.get(unit, ("unit", Decimal(1)))
+    per = (price * scale / amount).quantize(Decimal("0.00001"))
+    return {"amount": str(per), "unit": label}
 
 
 def with_from_alias(function):
@@ -346,6 +361,85 @@ def create_app(
 
     server.add_tool(
         price_history,
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    )
+
+    def compare_prices(query: str, store: str | None = None) -> dict:
+        """Compare prices paid for a product across Stores.
+
+        Spanish keywords resolve to product groups. Per group and Store it
+        gives the latest and lowest unit price paid (with dates), plus a price
+        per kg, L or unit when the product's size is known. cross_store is true
+        when the owner bought the group at more than one Store. Ignored lines
+        are excluded; a Store filter only selects which groups are found.
+        """
+        keyword = query.strip()
+        if not keyword:
+            raise ValueError("query must not be empty")
+        with read_only_connection() as conn:
+            rows = conn.execute(
+                sql.SQL("""WITH hits AS (
+                       SELECT DISTINCT {group} AS key
+                       FROM invoice_line l
+                       JOIN invoice i ON i.id = l.invoice_id
+                       JOIN store s ON s.id = i.store_id
+                       JOIN product_match m USING (invoice_id, line_number)
+                       JOIN catalog_product p ON p.id = m.catalog_product_id
+                       LEFT JOIN cabys_category c ON c.code = l.cabys_code
+                       WHERE i.owner = %s AND {not_ignored} AND {keyword}
+                         AND (%s::text IS NULL OR strpos(lower(unaccent(s.name)),
+                                                         lower(unaccent(%s::text))) > 0)
+                       ORDER BY key LIMIT 51)
+                   SELECT {group}, {name}, s.name, {local_date}, l.unit_price,
+                          i.currency, p.size
+                   FROM invoice_line l
+                   JOIN invoice i ON i.id = l.invoice_id
+                   JOIN store s ON s.id = i.store_id
+                   JOIN product_match m USING (invoice_id, line_number)
+                   JOIN catalog_product p ON p.id = m.catalog_product_id
+                   LEFT JOIN cabys_category c ON c.code = l.cabys_code
+                   WHERE i.owner = %s AND {not_ignored}
+                     AND {group} IN (SELECT key FROM hits)
+                   ORDER BY i.issued_at, i.id, l.line_number""").format(
+                    group=PRODUCT_GROUP,
+                    name=GROUP_EXPRESSIONS["product"],
+                    local_date=LOCAL_DATE,
+                    keyword=keyword_filter(),
+                    not_ignored=sql.SQL(NOT_IGNORED),
+                ),
+                (owner, *(keyword,) * 4, store, store, owner),
+            ).fetchall()
+        groups: dict[str, dict] = {}
+        for key, name, store_name, day, price, currency, size in rows:
+            entry = {"date": str(day), "unit_price": str(price), "currency": currency}
+            per = price_per_standard_unit(price, size)
+            if per is not None:
+                entry["price_per"] = per
+            stores = groups.setdefault(key, {"name": name, "stores": {}})["stores"]
+            seen = stores.setdefault(store_name, {"store": store_name})
+            # Rows arrive oldest first: the last is the latest, and a tie on
+            # price goes to the more recent purchase.
+            seen["latest"] = entry
+            if "lowest" not in seen or Decimal(entry["unit_price"]) <= Decimal(
+                seen["lowest"]["unit_price"]
+            ):
+                seen["lowest"] = entry
+        ordered = sorted(groups.items(), key=lambda item: item[0])
+        return {
+            "groups": [
+                {
+                    "product_group": key,
+                    "name": group["name"],
+                    "cross_store": len(group["stores"]) > 1,
+                    "stores": list(group["stores"].values()),
+                }
+                for key, group in ordered[:50]
+            ],
+            "has_more": len(ordered) > 50,
+        }
+
+    server.add_tool(
+        compare_prices,
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
 
