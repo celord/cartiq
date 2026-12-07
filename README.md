@@ -117,7 +117,10 @@ code. Failures are logged and retried on a subsequent run; inspect them with
 `docker compose logs worker`. The worker mounts the config directory writable
 because Gmail tokens are refreshed there. Secret paths must be accessible
 inside that mount. Without a `[gmail]` section, matching and CABYS checks still
-run, but ingestion is disabled.
+run, but ingestion is disabled. After each match pass the worker embeds new
+Catalog Products (see [Semantic search storage](#semantic-search-storage)); an
+embedding outage is logged and retried on the next pass. Without the `[llm]`
+key file the worker logs a warning and does not embed.
 
 ## MCP search service
 
@@ -274,3 +277,18 @@ usable embedding. Invoice Line descriptions are not stored as vectors: a search
 embeds the query text at search time and finds Catalog Products, and reaches an
 owner's Invoice Lines through `product_match` and `invoice.owner`, because
 `catalog_product` itself is shared across owners.
+
+Backfill embeddings for Catalog Products that have none:
+
+```sh
+uv run cartiq embed --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+The command reuses the bot's `[llm]` settings from `config.toml`: `base_url`
+(default `https://openrouter.ai/api/v1`) and `key_file` (default
+`openrouter.key` in the config directory; the key is read only from that file).
+Set `embedding_model` under `[llm]` to change the model (default
+`qwen/qwen3-embedding-8b`; any replacement must return at least 2048
+dimensions). It embeds "name brand size" in batches of 64, committing each
+batch, and only fills empty embeddings, so it is safe to re-run: a failed
+call stops the command with an error and leaves stored embeddings unchanged.

@@ -8,7 +8,9 @@ Schedule (decisions #11):
   instead of waiting for the monthly one.
 - ``match`` every 30 minutes: match lines with no Product Match, reusing the
   cached Catalog Products; lines whose last attempt is a week old are due for
-  retry in the same pass.
+  retry in the same pass. Then Catalog Products without an embedding are
+  embedded (issue #29); an embedding outage is logged and never fails the
+  match, and the next pass resumes.
 - ``retry-unmatched`` weekly (Mondays 06:00 UTC, midnight in Costa Rica):
   the explicit weekly retry pass over unmatched lines.
 - ``check-cabys`` monthly (day 1, 06:00 UTC): detect an in-place revision of
@@ -35,6 +37,11 @@ from apscheduler.triggers.interval import IntervalTrigger
 from cartiq.cabys import DEFAULT_SOURCE_URL, check_cabys
 from cartiq.catalog import PriceSmartCatalog, StoreCatalog, WalmartCatalog
 from cartiq.config import Config, GmailSettings
+from cartiq.embeddings import (
+    EmbeddingClient,
+    OpenRouterEmbeddings,
+    embed_catalog_products,
+)
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import HttpSource, UrllibHttpSource
 from cartiq.mailbox import Mailbox
@@ -67,6 +74,7 @@ class Worker:
         catalogs: Mapping[str, StoreCatalog] | None = None,
         mailbox_factory: Callable[[], Mailbox] | None = None,
         now: Callable[[], datetime] | None = None,
+        embedder: EmbeddingClient | None = None,
     ):
         self.database_url = database_url
         self.owner = owner
@@ -80,6 +88,7 @@ class Worker:
         )
         self.ingest_configured = mailbox_factory is not None or gmail is not None
         self.now = now if now is not None else (lambda: datetime.now(UTC))
+        self.embedder = embedder
 
     @classmethod
     def from_config(cls, database_url: str, config: Config) -> "Worker":
@@ -89,6 +98,7 @@ class Worker:
             store_labels=config.store_labels,
             gmail=config.gmail,
             cabys_source_url=config.cabys_source_url,
+            embedder=_embedder(config),
         )
 
     def run_ingest(self) -> None:
@@ -110,6 +120,15 @@ class Worker:
 
     def run_match(self) -> None:
         match_products(self.database_url, self.catalogs, now=self.now())
+        if self.embedder is None:
+            return
+        try:
+            count = embed_catalog_products(self.database_url, self.embedder)
+        except Exception:
+            logger.exception("Embedding Catalog Products failed; retried next pass")
+        else:
+            if count:
+                logger.info("Embedded %s Catalog Products", count)
 
     def run_cabys_check(self) -> None:
         result = check_cabys(
@@ -144,6 +163,22 @@ class Worker:
         return GmailMailbox(
             build_gmail_service(self.gmail), store_labels=self.store_labels
         )
+
+
+def _embedder(config: Config) -> EmbeddingClient | None:
+    """An OpenRouter client when the key file exists; else warn and skip."""
+    settings = config.embeddings
+    if settings is None:
+        return None
+    if not settings.key_file.is_file():
+        logger.warning(
+            "No embedding key file at %s: the worker will not embed Catalog "
+            "Products; add it to enable semantic search",
+            settings.key_file,
+        )
+        return None
+    key = settings.key_file.read_text(encoding="utf-8").strip()
+    return OpenRouterEmbeddings(settings.base_url, key, model=settings.model)
 
 
 def wrap_job(job_id: str, func: Callable[[], Any]) -> Callable[[], None]:

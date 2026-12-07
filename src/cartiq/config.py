@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL
+from cartiq.embeddings import DEFAULT_MODEL as DEFAULT_EMBEDDING_MODEL
 
 CONFIG_DIR_ENV = "CARTIQ_CONFIG_DIR"
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
+DEFAULT_LLM_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 @dataclass(frozen=True)
@@ -28,11 +30,21 @@ class GmailSettings:
 
 
 @dataclass(frozen=True)
+class EmbeddingSettings:
+    """The ``[llm]`` endpoint and key file, reused for embeddings."""
+
+    base_url: str
+    key_file: Path
+    model: str = DEFAULT_EMBEDDING_MODEL
+
+
+@dataclass(frozen=True)
 class Config:
     owner: str
     store_labels: tuple[str, ...]
     gmail: GmailSettings | None
     cabys_source_url: str = DEFAULT_SOURCE_URL
+    embeddings: EmbeddingSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -98,7 +110,28 @@ def load_config(directory: str | Path) -> Config:
         store_labels=tuple(store_labels),
         gmail=gmail,
         cabys_source_url=_parse_cabys_source_url(raw, path),
+        embeddings=_parse_embeddings(raw, directory, path),
     )
+
+
+def _parse_embeddings(raw: dict, directory: Path, path: Path) -> EmbeddingSettings:
+    """Embedding settings from ``[llm]``: base_url, key_file, embedding_model."""
+    try:
+        llm = dict(raw.get("llm", {}))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{path}: 'llm' must be a table: {error}") from error
+    values = (
+        llm.get("base_url", DEFAULT_LLM_BASE_URL),
+        llm.get("key_file", "openrouter.key"),
+        llm.get("embedding_model", DEFAULT_EMBEDDING_MODEL),
+    )
+    if any(not isinstance(value, str) or not value.strip() for value in values):
+        raise ValueError(
+            f"{path}: llm.base_url, llm.key_file and llm.embedding_model"
+            " must be non-empty strings"
+        )
+    base_url, key_file, model = (value.strip() for value in values)
+    return EmbeddingSettings(base_url, _resolve(directory, key_file), model)
 
 
 def load_cabys_source_url(directory: str | Path) -> str:
@@ -189,7 +222,7 @@ def load_bot_config(directory: str | Path) -> BotSettings:
         url = os.environ.get(
             "CARTIQ_MCP_URL", mcp.get("url", "http://127.0.0.1:8000/mcp")
         )
-        base_url = llm.get("base_url", "https://openrouter.ai/api/v1")
+        base_url = llm.get("base_url", DEFAULT_LLM_BASE_URL)
         model = llm.get("model", "qwen/qwen3.8-27b")
         fallback_model = llm.get("fallback_model", "qwen/qwen3.8-max")
         max_tokens = llm.get("max_tokens", 1024)

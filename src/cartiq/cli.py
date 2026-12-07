@@ -12,6 +12,11 @@ from cartiq.config import (
     load_config,
     load_mcp_config,
 )
+from cartiq.embeddings import (
+    EmbeddingError,
+    OpenRouterEmbeddings,
+    embed_catalog_products,
+)
 from cartiq.gmail import GmailMailbox, build_gmail_service
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
@@ -82,6 +87,15 @@ def main() -> None:
         default=os.environ.get("DATABASE_URL"),
         required="DATABASE_URL" not in os.environ,
     )
+    embed = commands.add_parser(
+        "embed", help="embed Catalog Products that have no embedding yet"
+    )
+    embed.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
+    embed.add_argument("--config-dir", help=CONFIG_DIR_HELP)
     load = commands.add_parser("load-cabys", help="download and load the CABYS catalog")
     load.add_argument(
         "--database-url",
@@ -201,6 +215,18 @@ def main() -> None:
             args.database_url,
             {"vtex": WalmartCatalog(), "bloomreach": PriceSmartCatalog()},
         )
+    elif args.command == "embed":
+        try:
+            settings = load_config(config_dir(args.config_dir)).embeddings
+            key = settings.key_file.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        client = OpenRouterEmbeddings(settings.base_url, key, model=settings.model)
+        try:
+            count = embed_catalog_products(args.database_url, client)
+        except EmbeddingError as error:
+            raise SystemExit(f"embed failed: {error}") from error
+        print(f"Embedded {count} Catalog Products.")
     elif args.command == "load-cabys":
         source_url = resolve_source_url(args, parser)
         try:
