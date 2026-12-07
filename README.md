@@ -3,7 +3,9 @@
 ## Local development
 
 Install [uv](https://docs.astral.sh/uv/) and Docker with the Compose plugin.
-Start PostgreSQL with `docker compose up -d`. The development database is
+Start PostgreSQL with `docker compose up -d`. It runs the `pgvector/pgvector:pg16`
+image (PostgreSQL 16 with the `vector` extension; an existing `postgres:16`
+volume works unchanged). The development database is
 available at `postgresql://cartiq:cartiq@localhost:5432/cartiq`; its credentials
 are for local development only. Data persists in a Docker volume.
 
@@ -255,3 +257,20 @@ place, and BCCR has moved URLs before — if `check-cabys` reports a broken
 source, find the new announcement and update the URL. Hacienda's public API
 (`https://api.hacienda.go.cr/fe/cabys?codigo=<13 digits>`) answers single-code
 lookups only and is not used for bulk loading.
+
+## Semantic search storage
+
+Migration `026_embeddings.sql` enables the pgvector `vector` extension, so the
+database must run an image that ships it (Compose and the tests use
+`pgvector/pgvector:pg16`). Each Catalog Product gets a nullable
+`embedding halfvec(2048)` column: the embedding of its name, brand and size,
+indexed with HNSW and `halfvec_cosine_ops` (cosine distance, `<=>`).
+
+Embeddings come from `qwen/qwen3-embedding-8b` through OpenRouter, which
+returns 4096 dimensions. pgvector's HNSW index accepts at most 4000 dimensions
+for `halfvec`, so the stored vector is the model's first 2048 dimensions,
+re-normalized; the model is Matryoshka-trained, so the prefix is itself a
+usable embedding. Invoice Line descriptions are not stored as vectors: a search
+embeds the query text at search time and finds Catalog Products, and reaches an
+owner's Invoice Lines through `product_match` and `invoice.owner`, because
+`catalog_product` itself is shared across owners.
