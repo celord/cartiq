@@ -118,9 +118,12 @@ the same Invoice and the 5 nearest candidates, and must answer with one of
 their ids and a confidence. Only an answer with confidence of at least 0.85 is
 stored, as a Product Match with `method = 'llm'`; anything else leaves the line
 unmatched. The Store sites are never searched: coverage grows as code matches
-cache more products. Each decided line is retried after one week
-(`invoice_line.fallback_attempted_at`); an embedding or LLM outage is retried
-on the next pass. Configure it in `config.toml`:
+cache more products. Only the worker owner's lines are considered. Each
+decided line, and each line the LLM endpoint rejects (a 4xx other than 429), is
+retried after one week (`invoice_line.fallback_attempted_at`). An embedding or
+LLM outage (a transport error, 429 or 5xx, or a wrong number of embeddings)
+stops the pass at the first failure and leaves the remaining lines to be
+retried on the next pass. Configure it in `config.toml`:
 
 ```toml
 [llm]
@@ -145,9 +148,11 @@ inside that mount. Without a `[gmail]` section, matching and CABYS checks still
 run, but ingestion is disabled. After each match pass the worker embeds new
 Catalog Products (see [Semantic search storage](#semantic-search-storage)); an
 embedding outage is logged and retried on the next pass. Without the `[llm]`
-key file the worker logs a warning and does not embed. After embedding, the
-worker runs the [text/LLM fallback](#textllm-fallback) for unmatched lines;
-it needs the same `[llm]` key file and never fails the match job.
+key file the worker logs warnings that embedding and the LLM fallback matcher
+are disabled. Embedding runs before the fallback so newly cached products are
+already candidates. After embedding, the worker runs the
+[text/LLM fallback](#textllm-fallback) for unmatched lines; it needs the same
+`[llm]` key file and never fails the match job.
 Finally it groups Catalog Products across Stores into Canonical Products (see
 [Cross-store grouping](#cross-store-grouping)); a grouping failure is logged
 and retried on the next pass.
@@ -197,12 +202,16 @@ matched to an embedded Catalog Product are ranked, so keep using
 lines with `has_more`. The service reads the `[llm]` `key_file` (and optional
 `base_url`, `embedding_model`) from the read-only config mount; without that
 file it logs a warning and `semantic_search` returns an error pointing to
-`search_purchases`. Each call sends the query text to the embedding endpoint.
+`search_purchases`. The MCP service reads only the embedding fields of
+`[llm]`; worker-only fields such as `matcher_model` are ignored. Each call sends the query text to the embedding endpoint.
 
 `spending_summary` groups by `category`, `store`, `month`, or `product` and
 accepts the same optional date and Spanish keyword filters. `product` counts
 the same item across Stores once, named after its Canonical Product's earliest
-Catalog Product (unmatched lines group by their description). `price_history`
+Catalog Product (unmatched lines group by their description). Groups are
+keyed on identity, not name, so each `product` group also carries a
+`product_group` key (`c<id>`, `p<id>` or `l<description>`): two different
+products with the same name appear as two groups. `price_history`
 searches by a required Spanish keyword and optional Store; when a hit is
 matched, it also returns the owner's purchases of the same Canonical Product
 at other Stores, so Walmart and PriceSmart prices for one item appear together. `get_invoice` returns the Invoice,
@@ -347,7 +356,12 @@ call stops the command with an error and leaves stored embeddings unchanged.
 Migration `028_canonical_product.sql` adds `canonical_product` and, on
 `catalog_product`, a nullable `canonical_product_id` and a `grouped_at`
 attempt marker. Canonical Products hold only catalog data, so they have no
-owner; MCP tools still start every query from the owner's Invoices.
+owner; MCP tools still start every query from the owner's Invoices. The
+grouping pass is exempt from owner scoping: to find a product's CABYS code it
+reads matched Invoice Lines of every owner, because Catalog Products and
+Canonical Products are shared catalog data, and a CABYS label is all it takes
+from those lines. Scoping it to one owner would make shared groups depend on
+which owner's worker ran first.
 
 Two embedded Catalog Products join one Canonical Product only when all hold:
 they come from different Stores; they share the same full 13-digit CABYS code
@@ -365,4 +379,8 @@ uv run cartiq group --database-url postgresql://cartiq:cartiq@localhost:5432/car
 ```
 
 It is idempotent: products are considered once they have a CABYS code, so a
-re-run only groups new products.
+re-run only groups new products, and a pass with nothing pending returns at
+once. Each pending product is compared only with its 10 nearest same-CABYS
+products in other Stores (pgvector ordering), and those with their own
+nearest, for the mutual-best rule. A Postgres advisory lock serializes
+concurrent passes (`cartiq group` and the worker).

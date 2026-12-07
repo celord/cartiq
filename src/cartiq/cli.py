@@ -188,7 +188,8 @@ def main() -> None:
             settings = load_mcp_config(config_dir(args.config_dir))
             token = settings.bearer_token_file.read_text(encoding="utf-8").strip()
             embedder = embedding_client(
-                settings.embeddings, "the MCP semantic_search tool is disabled"
+                settings.embeddings,
+                "the MCP semantic_search tool is disabled; add it to enable it",
             )
             app = create_app(
                 args.database_url,

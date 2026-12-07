@@ -196,8 +196,15 @@ def test_spending_summary_by_product_merges_stores_and_stays_owner_scoped(db):
     seed_purchases(db)
     group_catalog_products(db, now=NOW)
 
-    groups = call(db, "spending_summary", {"group_by": "product"})["groups"]
-    other = call(db, "spending_summary", {"group_by": "product"}, owner="other-owner")
+    def summary(owner):
+        result = call(db, "spending_summary", {"group_by": "product"}, owner=owner)
+        return [
+            {k: v for k, v in g.items() if k != "product_group"}
+            for g in result["groups"]
+        ]
+
+    groups = summary("test-owner")
+    other = {"groups": summary("other-owner")}
 
     assert groups == [
         {"group": "Arroz Tío Pelón", "total": "1200", "currency": "CRC"},
@@ -223,3 +230,99 @@ def test_cli_group_is_idempotent(db, monkeypatch, capsys):
         "Grouped 2 Catalog Products into Canonical Products.",
         "Grouped 0 Catalog Products into Canonical Products.",
     ]
+
+
+def add_purchase(db, n, store, description, total, product_code=None, cabys=None):
+    """One test-owner line, matched to *product_code* when given."""
+    with psycopg.connect(db) as conn:
+        [invoice] = conn.execute(
+            """INSERT INTO invoice (clave, owner, store_id, document_type,
+                   numero_consecutivo, issued_at, currency, total, raw_xml,
+                   gmail_message_id, gmail_link)
+               VALUES (%s, 'test-owner', %s, 'FE', %s, %s, 'CRC', %s, '', %s, '')
+               RETURNING id""",
+            (f"{n:050d}", store, str(n), NOW, total, str(n)),
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO invoice_line (invoice_id, line_number, cabys_code,
+                   commercial_code_type, commercial_code, description,
+                   quantity, unit, unit_price, line_total)
+               VALUES (%s, 1, %s, '04', '1', %s, 1, 'Unid', %s, %s)""",
+            (invoice, cabys, description, total, total),
+        )
+        if product_code is not None:
+            conn.execute(
+                """INSERT INTO product_match SELECT %s, 1, id, 'test', 'k', %s
+                   FROM catalog_product WHERE code = %s""",
+                (invoice, NOW, product_code),
+            )
+
+
+def test_spending_summary_by_product_keeps_same_named_items_apart(db):
+    seed_purchases(db)
+    group_catalog_products(db, now=NOW)
+    rice = "Arroz Tío Pelón"
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, fetched_at)
+               VALUES ('pricesmart', 'p-rice', %s, %s)""",
+            (rice, NOW),
+        )
+    add_purchase(db, 100, "pricesmart", "ARROZ PS", "500", "p-rice")
+    add_purchase(db, 101, "walmart", rice, "7")
+
+    groups = call(db, "spending_summary", {"group_by": "product"})["groups"]
+
+    rice_rows = sorted(
+        (g["total"], g["product_group"]) for g in groups if g["group"] == rice
+    )
+    assert [total for total, _ in rice_rows] == ["1200", "500", "7"]
+    assert len({key for _, key in rice_rows}) == 3
+    assert [g["total"] for g in groups if g["group"] == MILK] == ["1750.75"]
+
+
+def test_a_pass_with_nothing_pending_compares_nothing(db, monkeypatch):
+    seed_purchases(db)
+    group_catalog_products(db, now=NOW)
+
+    def fail(*_):
+        raise AssertionError("compared products with nothing pending")
+
+    monkeypatch.setattr("cartiq.grouping.pair_products", fail)
+    assert group_catalog_products(db, now=NOW) == 0
+
+
+def test_a_new_store_product_joins_the_existing_group(db):
+    seed_purchases(db)
+    group_catalog_products(db, now=NOW)
+    with psycopg.connect(db) as conn:
+        conn.execute("INSERT INTO store (id, name) VALUES ('mas', 'MasxMenos')")
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, brand, size,
+                   fetched_at) VALUES ('mas', 'm-milk', %s, 'Dos Pinos', '1.00 L', %s)""",
+            (MILK, NOW),
+        )
+    add_purchase(db, 200, "mas", "LECHE", "880", "m-milk", cabys=CABYS)
+    embed_catalog_products(db, FakeEmbeddings())
+
+    assert group_catalog_products(db, now=NOW) == 1
+    ids = canonical_ids(db)
+    assert ids["m-milk"] == ids["w-milk"] == ids["p-milk"]
+
+
+def test_concurrent_passes_are_serialized_by_an_advisory_lock(db):
+    import threading
+
+    from cartiq import grouping
+
+    seed_purchases(db)
+    done = threading.Event()
+    with psycopg.connect(db) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (grouping.GROUPING_LOCK,))
+        thread = threading.Thread(
+            target=lambda: (group_catalog_products(db, now=NOW), done.set())
+        )
+        thread.start()
+        assert not done.wait(0.5)
+    thread.join(5)
+    assert done.is_set()

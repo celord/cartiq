@@ -39,6 +39,11 @@ GROUP_EXPRESSIONS = {
 
 # The same item across Stores shares a key; an ungrouped product is its own.
 PRODUCT_GROUP = sql.SQL("COALESCE('c' || p.canonical_product_id, 'p' || p.id)")
+# spending_summary groups products on identity, never on the display name:
+# same-named products, and unmatched lines, stay apart (one per description).
+PRODUCT_SUMMARY_KEY = sql.SQL(
+    "COALESCE('c' || p.canonical_product_id, 'p' || p.id, 'l' || l.description)"
+)
 
 
 def keyword_filter():
@@ -256,11 +261,15 @@ def create_app(
         """Summarize spending, optionally filtered by Spanish keywords and dates.
 
         group_by="product" counts the same item bought at different Stores once.
+        Each product group carries a ``product_group`` identity key, since
+        different products can share a display name.
         """
         group = GROUP_EXPRESSIONS[group_by]
+        by_product = group_by == "product"
+        key = PRODUCT_SUMMARY_KEY if by_product else sql.SQL("NULL::text")
         with read_only_connection() as conn:
             rows = conn.execute(
-                sql.SQL("""SELECT {group}, sum(l.line_total), i.currency
+                sql.SQL("""SELECT {group}, {key}, sum(l.line_total), i.currency
                     FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                     JOIN store s ON s.id = i.store_id
                     LEFT JOIN product_match m USING (invoice_id, line_number)
@@ -270,16 +279,22 @@ def create_app(
                       AND (%s::date IS NULL OR {local_date} >= %s::date)
                       AND (%s::date IS NULL OR {local_date} <= %s::date)
                       AND {keyword}
-                    GROUP BY 1, i.currency ORDER BY 1, i.currency""").format(
-                    group=group, local_date=LOCAL_DATE, keyword=keyword_filter()
+                    GROUP BY 1, 2, i.currency ORDER BY 1, 2, i.currency""").format(
+                    group=group,
+                    key=key,
+                    local_date=LOCAL_DATE,
+                    keyword=keyword_filter(),
                 ),
                 (owner, from_, from_, to, to, *((query or "").strip(),) * 4),
             ).fetchall()
+        groups = []
+        for name, product_group, total, currency in rows:
+            entry = {"group": name, "total": str(total), "currency": currency}
+            if by_product:
+                entry["product_group"] = product_group
+            groups.append(entry)
         return {
-            "groups": [
-                {"group": group, "total": str(total), "currency": currency}
-                for group, total, currency in rows
-            ],
+            "groups": groups,
             "has_more": False,
         }
 

@@ -131,15 +131,28 @@ class Worker:
                 logger.exception("Immediate CABYS check failed; it will be retried")
 
     def run_match(self) -> None:
+        """Code matching, then embedding, then the text fallback, then grouping.
+
+        Embedding runs before the fallback so newly fetched Catalog Products
+        are already candidates for the lines the code matcher left unmatched.
+        """
         match_products(self.database_url, self.catalogs, now=self.now())
         if self.embedder is None:
             return
+        try:
+            count = embed_catalog_products(self.database_url, self.embedder)
+        except Exception:
+            logger.exception("Embedding Catalog Products failed; retried next pass")
+        else:
+            if count:
+                logger.info("Embedded %s Catalog Products", count)
         if self.chooser is not None:
             try:
                 count = match_fallback(
                     self.database_url,
                     self.embedder,
                     self.chooser,
+                    owner=self.owner,
                     now=self.now(),
                     limit=self.fallback_limit,
                     sleep=self.sleep,
@@ -149,13 +162,6 @@ class Worker:
             else:
                 if count:
                     logger.info("Matched %s Invoice Lines by text/LLM", count)
-        try:
-            count = embed_catalog_products(self.database_url, self.embedder)
-        except Exception:
-            logger.exception("Embedding Catalog Products failed; retried next pass")
-        else:
-            if count:
-                logger.info("Embedded %s Catalog Products", count)
         try:
             group_catalog_products(self.database_url, now=self.now())
         except Exception:
@@ -199,14 +205,22 @@ class Worker:
 def _embedder(config: Config) -> EmbeddingClient | None:
     """An OpenRouter client when the key file exists; else warn and skip."""
     return embedding_client(
-        config.embeddings, "the worker will not embed Catalog Products"
+        config.embeddings,
+        "the worker will not embed Catalog Products; add it to enable"
+        " embeddings, grouping and the LLM fallback matcher",
     )
 
 
 def _chooser(config: Config) -> Chooser | None:
     """The LLM chooser, sharing the ``[llm]`` endpoint and key file."""
     settings = config.embeddings
-    if settings is None or not settings.key_file.is_file():
+    if settings is None:
+        return None
+    if not settings.key_file.is_file():
+        logger.warning(
+            "No LLM key file at %s: the LLM fallback matcher is disabled",
+            settings.key_file,
+        )
         return None
     key = settings.key_file.read_text(encoding="utf-8").strip()
     return LLMChooser(settings.base_url, key, model=settings.matcher_model)

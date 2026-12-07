@@ -98,14 +98,17 @@ def match_fallback(
     embedder: EmbeddingClient,
     chooser: Chooser,
     *,
+    owner: str,
     now: datetime | None = None,
     limit: int = DEFAULT_LIMIT,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """Match eligible unmatched lines by text; return how many were matched.
 
-    Every decision stamps ``fallback_attempted_at`` (retried after a week);
-    an embedding or LLM outage leaves it unchanged so the next run retries.
+    Only *owner*'s lines are considered. Every decision, and a request the
+    LLM endpoint rejects (4xx other than 429), stamps ``fallback_attempted_at``
+    (retried after a week). An embedding or LLM outage (transport error, 429
+    or 5xx) leaves it unchanged and stops the run, so the next run retries.
     """
     now = now or datetime.now(UTC)
     with psycopg.connect(database_url) as conn:
@@ -114,17 +117,19 @@ def match_fallback(
                       l.cabys_code, l.quantity, l.unit, l.unit_price
                FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                LEFT JOIN product_match m USING (invoice_id, line_number)
-               WHERE m.invoice_id IS NULL
+               WHERE i.owner = %s AND m.invoice_id IS NULL
                  AND l.match_attempted_at IS NOT NULL
                  AND (l.fallback_attempted_at IS NULL
                       OR l.fallback_attempted_at <= %s)
                ORDER BY l.invoice_id, l.line_number LIMIT %s""",
-            (now - RETRY_AFTER, limit),
+            (owner, now - RETRY_AFTER, limit),
         ).fetchall()
     if not lines:
         return 0
     try:
         vectors = embedder.embed([row[3] for row in lines])
+        if len(vectors) != len(lines):
+            raise ValueError(f"{len(vectors)} vectors for {len(lines)} lines")
     except Exception:
         logger.exception("Embedding Invoice Lines failed; fallback retried next run")
         return 0
@@ -183,14 +188,23 @@ def match_fallback(
                             for c in candidates
                         ],
                     )
-                except Exception:
+                except Exception as error:
+                    if not _rejected(error):
+                        logger.warning(
+                            "Fallback chooser unavailable at line %s/%s;"
+                            " retried next run",
+                            invoice_id,
+                            line_number,
+                            exc_info=True,
+                        )
+                        break
                     logger.warning(
-                        "Fallback chooser failed for line %s/%s",
+                        "Fallback chooser rejected line %s/%s; retried in a week",
                         invoice_id,
                         line_number,
                         exc_info=True,
                     )
-                    continue
+                    product_id, confidence = None, 0.0
                 by_id = {c["id"]: c for c in candidates}
                 if product_id in by_id and confidence >= MIN_CONFIDENCE:
                     chosen = by_id[product_id]
@@ -209,3 +223,11 @@ def match_fallback(
                 )
                 matched += inserted.rowcount
     return matched
+
+
+def _rejected(error: Exception) -> bool:
+    """A 4xx other than 429: retrying soon would fail the same way."""
+    if not isinstance(error, httpx.HTTPStatusError):
+        return False
+    status = error.response.status_code
+    return 400 <= status < 500 and status != 429

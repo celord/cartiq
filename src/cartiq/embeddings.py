@@ -75,7 +75,7 @@ def embedding_client(
         return None
     if not settings.key_file.is_file():
         logging.getLogger(__name__).warning(
-            "No embedding key file at %s: %s; add it to enable semantic search",
+            "No embedding key file at %s: %s",
             settings.key_file,
             consequence,
         )

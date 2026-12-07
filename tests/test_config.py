@@ -128,3 +128,11 @@ def test_mcp_config_reads_the_llm_key_file_for_semantic_search(tmp_path):
     settings = load_mcp_config(tmp_path)
     assert settings.embeddings.key_file == tmp_path / "secrets/openrouter.key"
     assert settings.embeddings.model == "qwen/qwen3-embedding-8b"
+
+
+def test_mcp_config_ignores_worker_only_llm_fields(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        'owner = "me"\n[mcp]\nbearer_token_file = "mcp-token"\n'
+        "[llm]\nmatcher_model = 5\n"
+    )
+    assert load_mcp_config(tmp_path).embeddings.key_file == tmp_path / "openrouter.key"

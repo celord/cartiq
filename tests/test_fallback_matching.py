@@ -130,7 +130,7 @@ def test_an_unmatched_line_resolves_to_the_chosen_catalog_product(db):
     embedder = standard(db)
     chooser = FakeChooser(pick("111", 0.95))
 
-    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None)
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
 
     assert matches(db) == [(1, "111", "llm", "111")]
     assert attempts(db) == [NOW]
@@ -143,7 +143,12 @@ def test_a_low_confidence_answer_stays_unmatched_but_is_stamped(db):
     embedder = standard(db)
 
     match_fallback(
-        db, embedder, FakeChooser(pick("111", 0.6)), now=NOW, sleep=lambda _: None
+        db,
+        embedder,
+        FakeChooser(pick("111", 0.6)),
+        now=NOW,
+        sleep=lambda _: None,
+        owner="cesar",
     )
 
     assert matches(db) == []
@@ -159,6 +164,7 @@ def test_null_or_unknown_ids_are_no_match(db):
             FakeChooser(answer),
             now=NOW - timedelta(days=30),
             sleep=lambda _: None,
+            owner="cesar",
         )
         with psycopg.connect(db) as conn:
             conn.execute("UPDATE invoice_line SET fallback_attempted_at = NULL")
@@ -171,7 +177,7 @@ def test_below_similarity_threshold_skips_the_chooser(db):
     embedder = TableEmbedder({"LECHE DOS PINOS 1L": axis(5, 1, 0.3)})
     chooser = FakeChooser(pick("111", 0.99))
 
-    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None)
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
 
     assert chooser.calls == []
     assert matches(db) == []
@@ -189,6 +195,7 @@ def test_candidates_come_only_from_the_invoice_store(db):
         chooser,
         now=NOW,
         sleep=lambda _: None,
+        owner="cesar",
     )
 
     assert chooser.calls == []
@@ -198,29 +205,46 @@ def test_candidates_come_only_from_the_invoice_store(db):
 def test_outages_leave_the_attempt_time_unchanged(db):
     embedder = standard(db)
     embedder.error = outage()
-    match_fallback(db, embedder, FakeChooser(), now=NOW, sleep=lambda _: None)
+    match_fallback(
+        db, embedder, FakeChooser(), now=NOW, sleep=lambda _: None, owner="cesar"
+    )
     assert attempts(db) == [None]
 
     embedder.error = None
     chooser = FakeChooser(error=RuntimeError("llm down"))
-    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None)
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
     assert attempts(db) == [None]
 
 
 def test_a_miss_is_retried_after_seven_days_only(db):
     embedder = standard(db)
     match_fallback(
-        db, embedder, FakeChooser((None, 0.0)), now=NOW, sleep=lambda _: None
+        db,
+        embedder,
+        FakeChooser((None, 0.0)),
+        now=NOW,
+        sleep=lambda _: None,
+        owner="cesar",
     )
     chooser = FakeChooser(pick("111", 0.95))
 
     match_fallback(
-        db, embedder, chooser, now=NOW + timedelta(days=6), sleep=lambda _: None
+        db,
+        embedder,
+        chooser,
+        now=NOW + timedelta(days=6),
+        sleep=lambda _: None,
+        owner="cesar",
     )
     assert chooser.calls == []
 
     match_fallback(
-        db, embedder, chooser, now=NOW + timedelta(days=7), sleep=lambda _: None
+        db,
+        embedder,
+        chooser,
+        now=NOW + timedelta(days=7),
+        sleep=lambda _: None,
+        owner="cesar",
     )
     assert matches(db) == [(1, "111", "llm", "111")]
 
@@ -228,7 +252,7 @@ def test_a_miss_is_retried_after_seven_days_only(db):
 def test_lines_not_yet_tried_by_code_or_already_matched_are_untouched(db):
     embedder = standard(db, attempted=None)
     chooser = FakeChooser(pick("111", 0.95))
-    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None)
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
     assert chooser.calls == []
 
 
@@ -239,7 +263,9 @@ def test_limit_caps_lines_per_run_and_siblings_reach_the_chooser(db):
     embedder = TableEmbedder({text: axis(1) for text in lines})
     chooser = FakeChooser((None, 0.0))
 
-    match_fallback(db, embedder, chooser, now=NOW, limit=2, sleep=lambda _: None)
+    match_fallback(
+        db, embedder, chooser, now=NOW, limit=2, sleep=lambda _: None, owner="cesar"
+    )
 
     assert len(chooser.calls) == 2
     assert attempts(db) == [NOW, NOW, None]
@@ -251,7 +277,12 @@ def test_lines_with_no_lookup_key_become_eligible_after_the_code_pass(db):
     match_products(db, {}, now=NOW)
 
     match_fallback(
-        db, embedder, FakeChooser(pick("111", 0.95)), now=NOW, sleep=lambda _: None
+        db,
+        embedder,
+        FakeChooser(pick("111", 0.95)),
+        now=NOW,
+        sleep=lambda _: None,
+        owner="cesar",
     )
 
     assert matches(db) == [(1, "111", "llm", "111")]
@@ -351,3 +382,98 @@ def test_config_defaults_and_rejects_a_bad_limit(tmp_path):
     )
     with pytest.raises(ValueError, match="fallback_limit"):
         load_config(tmp_path)
+
+
+def status_error(code):
+    request = httpx.Request("POST", "https://llm.test/chat/completions")
+    return httpx.HTTPStatusError(
+        "error", request=request, response=httpx.Response(code, request=request)
+    )
+
+
+TWO_LINES = ("LECHE DOS PINOS 1L", "LECHE DOS PINOS 1 LITRO")
+
+
+def two_line_embedder(db):
+    embedder = standard(db, lines=TWO_LINES)
+    embedder.vectors[TWO_LINES[1]] = axis(1, 2, 0.3)
+    return embedder
+
+
+def test_a_rejected_request_stamps_the_line_so_it_leaves_the_queue(db):
+    embedder = two_line_embedder(db)
+    chooser = FakeChooser(error=status_error(400))
+
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
+
+    assert len(chooser.calls) == 2
+    assert attempts(db) == [NOW, NOW]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [status_error(500), status_error(429), httpx.ConnectError("down")],
+    ids=["5xx", "429", "transport"],
+)
+def test_an_outage_stops_the_batch_after_one_call_and_stamps_nothing(db, error):
+    embedder = two_line_embedder(db)
+    chooser = FakeChooser(error=error)
+
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar")
+
+    assert len(chooser.calls) == 1
+    assert attempts(db) == [None, None]
+
+
+def test_a_wrong_vector_count_is_treated_as_an_outage(db):
+    embedder = two_line_embedder(db)
+    embedder.embed = lambda texts: [axis(1)]
+    chooser = FakeChooser(pick("111", 0.95))
+
+    assert (
+        match_fallback(
+            db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="cesar"
+        )
+        == 0
+    )
+    assert chooser.calls == []
+    assert attempts(db) == [None, None]
+
+
+def test_only_the_workers_owner_lines_are_considered(db):
+    embedder = standard(db)
+    chooser = FakeChooser(pick("111", 0.95))
+
+    match_fallback(db, embedder, chooser, now=NOW, sleep=lambda _: None, owner="ana")
+
+    assert chooser.calls == []
+    assert attempts(db) == [None]
+
+
+def test_the_match_job_embeds_new_products_before_the_fallback(db):
+    setup(db)
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, latest_price,
+                   fetched_at) VALUES ('walmart', '111', 'Leche Dos Pinos 1 L', 950, %s)""",
+            (NOW,),
+        )
+    embedder = TableEmbedder(
+        {"LECHE DOS PINOS 1L": axis(1, 2, 0.3), "Leche Dos Pinos 1 L": axis(1)}
+    )
+
+    worker(db, embedder, FakeChooser(pick("111", 0.95))).run_match()
+
+    assert matches(db) == [(1, "111", "llm", "111")]
+
+
+def test_a_missing_key_file_warns_that_the_fallback_matcher_is_off(tmp_path, caplog):
+    import logging
+
+    (tmp_path / "config.toml").write_text('owner = "dueno"\n', encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        Worker.from_config("postgresql://unused", load_config(tmp_path))
+
+    assert "LLM fallback matcher is disabled" in caplog.text
+    assert "semantic search" not in caplog.text

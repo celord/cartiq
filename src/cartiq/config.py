@@ -120,8 +120,14 @@ def load_config(directory: str | Path) -> Config:
     )
 
 
-def _parse_embeddings(raw: dict, directory: Path, path: Path) -> EmbeddingSettings:
-    """Embedding settings from ``[llm]``: base_url, key_file, embedding_model."""
+def _parse_embeddings(
+    raw: dict, directory: Path, path: Path, *, worker: bool = True
+) -> EmbeddingSettings:
+    """Embedding settings from ``[llm]``: base_url, key_file, embedding_model.
+
+    The worker also reads ``matcher_model``; the MCP service (*worker* False)
+    ignores it, so a worker-only field can never stop the MCP service.
+    """
     try:
         llm = dict(raw.get("llm", {}))
     except (TypeError, ValueError) as error:
@@ -130,7 +136,9 @@ def _parse_embeddings(raw: dict, directory: Path, path: Path) -> EmbeddingSettin
         llm.get("base_url", DEFAULT_LLM_BASE_URL),
         llm.get("key_file", "openrouter.key"),
         llm.get("embedding_model", DEFAULT_EMBEDDING_MODEL),
-        llm.get("matcher_model", DEFAULT_MATCHER_MODEL),
+        llm.get("matcher_model", DEFAULT_MATCHER_MODEL)
+        if worker
+        else DEFAULT_MATCHER_MODEL,
     )
     if any(not isinstance(value, str) or not value.strip() for value in values):
         raise ValueError(
@@ -218,7 +226,7 @@ def load_mcp_config(directory: str | Path) -> MCPSettings:
     return MCPSettings(
         owner=owner.strip(),
         bearer_token_file=_resolve(directory, token_file),
-        embeddings=_parse_embeddings(raw, directory, path),
+        embeddings=_parse_embeddings(raw, directory, path, worker=False),
     )
 
 

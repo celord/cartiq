@@ -109,38 +109,91 @@ def pair_products(candidates: list[Candidate]) -> list[tuple[int, int]]:
     return sorted(pairs)
 
 
+GROUPING_LOCK = 3_300_033  # pg_advisory_xact_lock key: one pass at a time
+NEIGHBORS = 10  # nearest same-CABYS products from other Stores per product
+
+# A product's CABYS code is the most frequent one among its matched lines.
+# Exempt from owner scoping (coding standard 1): it reads every owner's lines
+# only to label shared catalog data; no purchase data leaves this query.
+_CABYS = """CREATE TEMP TABLE product_cabys ON COMMIT DROP AS
+    SELECT p.id, cabys.code
+    FROM catalog_product p
+    CROSS JOIN LATERAL (
+        SELECT l.cabys_code AS code
+        FROM product_match m
+        JOIN invoice_line l USING (invoice_id, line_number)
+        WHERE m.catalog_product_id = p.id AND l.cabys_code IS NOT NULL
+        GROUP BY l.cabys_code
+        ORDER BY count(*) DESC, l.cabys_code LIMIT 1
+    ) cabys
+    WHERE p.embedding IS NOT NULL"""
+
+_COLUMNS = """p.id, p.store_id, c.code, p.brand, p.size, p.embedding::text,
+    p.canonical_product_id, p.grouped_at"""
+
+
 def group_catalog_products(database_url: str, *, now: datetime | None = None) -> int:
     """Group embedded, ungrouped Catalog Products; return how many joined a group.
 
     Idempotent: a product is attempted once it has a CABYS code (``grouped_at``),
-    and products without one are retried on later passes.
+    and products without one are retried on later passes. Only pending
+    products are compared, against their nearest same-CABYS neighbours in
+    other Stores (and those neighbours' own nearest, for the mutual-best rule).
+    Concurrent passes are serialized by an advisory lock.
     """
     now = now or datetime.now(UTC)
     with psycopg.connect(database_url) as conn:
-        rows = conn.execute(
-            """SELECT p.id, p.store_id, cabys.code, p.brand, p.size,
-                      p.embedding::text, p.canonical_product_id, p.grouped_at
-               FROM catalog_product p
-               CROSS JOIN LATERAL (
-                   SELECT l.cabys_code AS code
-                   FROM product_match m
-                   JOIN invoice_line l USING (invoice_id, line_number)
-                   WHERE m.catalog_product_id = p.id AND l.cabys_code IS NOT NULL
-                   GROUP BY l.cabys_code
-                   ORDER BY count(*) DESC, l.cabys_code LIMIT 1
-               ) cabys
-               WHERE p.embedding IS NOT NULL
-               ORDER BY p.id"""
-        ).fetchall()
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (GROUPING_LOCK,))
+        has_pending = conn.execute(
+            """SELECT 1 FROM catalog_product p
+               WHERE p.embedding IS NOT NULL AND p.grouped_at IS NULL
+                 AND EXISTS (
+                     SELECT 1 FROM product_match m
+                     JOIN invoice_line l USING (invoice_id, line_number)
+                     WHERE m.catalog_product_id = p.id
+                       AND l.cabys_code IS NOT NULL)
+               LIMIT 1"""
+        ).fetchone()
+        if has_pending is None:
+            return 0
+        conn.execute(_CABYS)
+        rows = {
+            row[0]: row
+            for row in conn.execute(
+                f"""SELECT {_COLUMNS} FROM catalog_product p
+                    JOIN product_cabys c ON c.id = p.id
+                    WHERE p.grouped_at IS NULL"""
+            ).fetchall()
+        }
+        pending = set(rows)
+        frontier = sorted(pending)
+        for _ in range(2):  # neighbours, then neighbours' neighbours
+            found = []
+            for product_id in frontier:
+                for row in conn.execute(
+                    f"""SELECT {_COLUMNS} FROM catalog_product p
+                        JOIN product_cabys c ON c.id = p.id
+                        WHERE c.code = %s AND p.store_id <> %s
+                        ORDER BY p.embedding <=> %s::halfvec, p.id LIMIT %s""",
+                    (
+                        rows[product_id][2],
+                        rows[product_id][1],
+                        rows[product_id][5],
+                        NEIGHBORS,
+                    ),
+                ).fetchall():
+                    if row[0] not in rows:
+                        rows[row[0]] = row
+                        found.append(row[0])
+            frontier = found
         candidates = [
             Candidate(
                 id, store, code, brand, size, [float(x) for x in vec[1:-1].split(",")]
             )
-            for id, store, code, brand, size, vec, _, _ in rows
+            for id, store, code, brand, size, vec, _, _ in rows.values()
         ]
-        group = {row[0]: row[6] for row in rows}
-        store = {row[0]: row[1] for row in rows}
-        pending = {row[0] for row in rows if row[7] is None}
+        group = {id: row[6] for id, row in rows.items()}
+        store = {id: row[1] for id, row in rows.items()}
         joined = 0
         for a, b in pair_products(candidates):
             if a not in pending and b not in pending:
