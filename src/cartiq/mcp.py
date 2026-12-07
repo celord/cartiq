@@ -1,4 +1,7 @@
-"""Read-only MCP access to a single owner's purchases."""
+"""MCP access to a single owner's purchases.
+
+Reads are read-only; the few write tools are narrow and audited (ADR-0001).
+"""
 
 import hmac
 from base64 import b64encode
@@ -13,11 +16,13 @@ from mcp import types
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from psycopg import sql
+from psycopg.types.json import Json
 from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from cartiq.embeddings import EmbeddingClient, EmbeddingError
+from cartiq.pipeline import NOT_IGNORED
 from cartiq.sql_security import validate_select
 from cartiq.timezone import COSTA_RICA
 
@@ -43,6 +48,18 @@ PRODUCT_GROUP = sql.SQL("COALESCE('c' || p.canonical_product_id, 'p' || p.id)")
 # same-named products, and unmatched lines, stay apart (one per description).
 PRODUCT_SUMMARY_KEY = sql.SQL(
     "COALESCE('c' || p.canonical_product_id, 'p' || p.id, 'l' || l.description)"
+)
+
+
+# Visible markers for Pinned and Ignored Invoice Lines (ADR-0001); needs
+# aliases m (product_match) and o (line_override).
+MARKER = sql.SQL(
+    "(CASE WHEN m.method = 'manual' THEN '📌 ' ELSE '' END"
+    " || CASE WHEN o.ignored THEN '🚫 ' ELSE '' END)"
+)
+OVERRIDE_JOIN = sql.SQL(
+    "LEFT JOIN line_override o"
+    " ON o.invoice_clave = i.clave AND o.line_number = l.line_number"
 )
 
 
@@ -114,16 +131,17 @@ def create_app(
                        LEFT JOIN cabys_category c ON c.code = l.cabys_code
                        WHERE %s AND i.owner = %s AND {keyword})
                    SELECT {local_date},
-                          s.name, COALESCE(p.name, l.description ||
+                          s.name, {marker} || COALESCE(p.name, l.description ||
                               CASE WHEN c.description IS NOT NULL THEN ' — ' || c.description ELSE '' END), l.quantity,
                           l.unit_price, l.line_total, i.currency, i.clave,
-                          {group}
+                          {group}, l.line_number, m.catalog_product_id
                    FROM invoice_line l
                    JOIN invoice i ON i.id = l.invoice_id
                    JOIN store s ON s.id = i.store_id
                    LEFT JOIN product_match m USING (invoice_id, line_number)
                    LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                    LEFT JOIN cabys_category c ON c.code = l.cabys_code
+                   {override_join}
                    WHERE i.owner = %s
                      AND (%s::date IS NULL OR {local_date} >= %s::date)
                      AND (%s::date IS NULL OR {local_date} <= %s::date)
@@ -131,7 +149,11 @@ def create_app(
                      AND ({keyword} OR {group} IN (SELECT key FROM hits))
                    ORDER BY i.issued_at DESC, i.id DESC, l.line_number
                    LIMIT 51""").format(
-                    local_date=LOCAL_DATE, keyword=keyword_filter(), group=PRODUCT_GROUP
+                    local_date=LOCAL_DATE,
+                    keyword=keyword_filter(),
+                    group=PRODUCT_GROUP,
+                    marker=MARKER,
+                    override_join=OVERRIDE_JOIN,
                 ),
                 (
                     widen,
@@ -159,8 +181,10 @@ def create_app(
                     "currency": currency,
                     "clave": clave,
                     "product_group": product_group,
+                    "line_number": line_number,
+                    "catalog_product_id": catalog_product_id,
                 }
-                for date, store, name, quantity, unit_price, amount_paid, currency, clave, product_group in rows[
+                for date, store, name, quantity, unit_price, amount_paid, currency, clave, product_group, line_number, catalog_product_id in rows[
                     :50
                 ]
             ],
@@ -210,20 +234,24 @@ def create_app(
             ) from error
         with read_only_connection() as conn:
             rows = conn.execute(
-                sql.SQL("""SELECT {local_date}, s.name, p.name, l.quantity,
+                sql.SQL("""SELECT {local_date}, s.name, {marker} || p.name, l.quantity,
                           l.unit_price, l.line_total, i.currency, i.clave,
-                          p.embedding <=> %s::halfvec AS distance
+                          p.embedding <=> %s::halfvec AS distance,
+                          l.line_number, m.catalog_product_id
                    FROM invoice_line l
                    JOIN invoice i ON i.id = l.invoice_id
                    JOIN store s ON s.id = i.store_id
                    JOIN product_match m USING (invoice_id, line_number)
                    JOIN catalog_product p ON p.id = m.catalog_product_id
+                   {override_join}
                    WHERE i.owner = %s AND p.embedding IS NOT NULL
                      AND (%s::date IS NULL OR {local_date} >= %s::date)
                      AND (%s::date IS NULL OR {local_date} <= %s::date)
                      AND (%s::text IS NULL OR strpos(lower(unaccent(s.name)), lower(unaccent(%s::text))) > 0)
                    ORDER BY distance, i.issued_at DESC, i.id DESC, l.line_number
-                   LIMIT 51""").format(local_date=LOCAL_DATE),
+                   LIMIT 51""").format(
+                    local_date=LOCAL_DATE, marker=MARKER, override_join=OVERRIDE_JOIN
+                ),
                 (str(vector), owner, from_, from_, to, to, store, store),
             ).fetchall()
         return {
@@ -238,8 +266,10 @@ def create_app(
                     "currency": currency,
                     "clave": clave,
                     "distance": f"{Decimal(f'{distance:.4f}').normalize():f}",
+                    "line_number": line_number,
+                    "catalog_product_id": catalog_product_id,
                 }
-                for day, store_name, name, quantity, unit_price, amount_paid, currency, clave, distance in rows[
+                for day, store_name, name, quantity, unit_price, amount_paid, currency, clave, distance, line_number, catalog_product_id in rows[
                     :50
                 ]
             ],
@@ -275,7 +305,7 @@ def create_app(
                     LEFT JOIN product_match m USING (invoice_id, line_number)
                     LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                     LEFT JOIN cabys_category c ON c.code = l.cabys_code
-                    WHERE i.owner = %s
+                    WHERE i.owner = %s AND {not_ignored}
                       AND (%s::date IS NULL OR {local_date} >= %s::date)
                       AND (%s::date IS NULL OR {local_date} <= %s::date)
                       AND {keyword}
@@ -284,6 +314,7 @@ def create_app(
                     key=key,
                     local_date=LOCAL_DATE,
                     keyword=keyword_filter(),
+                    not_ignored=sql.SQL(NOT_IGNORED),
                 ),
                 (owner, from_, from_, to, to, *((query or "").strip(),) * 4),
             ).fetchall()
@@ -333,15 +364,21 @@ def create_app(
                 return {"invoice": None}
             lines = conn.execute(
                 """SELECT l.line_number, l.cabys_code, c.description AS category,
-                          l.commercial_code_type, l.commercial_code, l.description,
-                          p.name AS product_name, l.quantity, l.unit, l.unit_price,
+                          l.commercial_code_type, l.commercial_code,
+                          (CASE WHEN m.method = 'manual' THEN '📌 ' ELSE '' END
+                           || CASE WHEN o.ignored THEN '🚫 ' ELSE '' END
+                           || l.description) AS description,
+                          p.name AS product_name, m.catalog_product_id,
+                          l.quantity, l.unit, l.unit_price,
                           l.tax_rate, l.tax_amount, l.line_total
                    FROM invoice_line l
                    LEFT JOIN product_match m USING (invoice_id, line_number)
                    LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                    LEFT JOIN cabys_category c ON c.code = l.cabys_code
+                   LEFT JOIN line_override o
+                     ON o.invoice_clave = %s AND o.line_number = l.line_number
                     WHERE l.invoice_id = %s ORDER BY l.line_number""",
-                (invoice.pop("id"),),
+                (clave, invoice.pop("id")),
             ).fetchall()
         invoice["issued_at"] = invoice["issued_at"].astimezone(COSTA_RICA).isoformat()
         invoice["total"] = str(invoice["total"])
@@ -399,6 +436,232 @@ def create_app(
         run_sql,
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
+    # Write tools (ADR-0001): narrow, owner-scoped, idempotent, and audited
+    # in the same transaction. Never a generic SQL write path.
+    write_annotations = types.ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+
+    @contextmanager
+    def write_line(invoice_clave: str, line_number: int):
+        """Lock the owner's Invoice Line; yield (conn, state) for one write."""
+        with psycopg.connect(database_url) as conn:
+            row = conn.execute(
+                """SELECT l.invoice_id, m.catalog_product_id, m.method,
+                          COALESCE(o.ignored, false)
+                   FROM invoice i
+                   JOIN invoice_line l ON l.invoice_id = i.id
+                   LEFT JOIN product_match m USING (invoice_id, line_number)
+                   LEFT JOIN line_override o
+                     ON o.invoice_clave = i.clave AND o.line_number = l.line_number
+                   WHERE i.owner = %s AND i.clave = %s AND l.line_number = %s
+                   FOR UPDATE OF l""",
+                (owner, invoice_clave, line_number),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Invoice Line not found")
+            invoice_id, product_id, method, ignored = row
+            yield (
+                conn,
+                {
+                    "invoice_id": invoice_id,
+                    "catalog_product_id": product_id,
+                    "method": method,
+                    "ignored": ignored,
+                },
+            )
+
+    def record(conn, tool, invoice_clave, line_number, old, new) -> dict:
+        conn.execute(
+            """INSERT INTO change_log (owner, tool, invoice_clave, line_number, old, new)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (owner, tool, invoice_clave, line_number, Json(old), Json(new)),
+        )
+        return {
+            "changed": True,
+            "invoice_clave": invoice_clave,
+            "line_number": line_number,
+        }
+
+    def unchanged(invoice_clave, line_number) -> dict:
+        return {
+            "changed": False,
+            "invoice_clave": invoice_clave,
+            "line_number": line_number,
+        }
+
+    def drop_empty_override(conn, invoice_clave, line_number):
+        conn.execute(
+            """DELETE FROM line_override WHERE invoice_clave = %s AND line_number = %s
+               AND pinned_catalog_product_id IS NULL AND NOT ignored""",
+            (invoice_clave, line_number),
+        )
+
+    def pin_product_match(
+        invoice_clave: str, line_number: int, catalog_product_id: int
+    ) -> dict:
+        """Fix an Invoice Line's Product Match to an existing Catalog Product.
+
+        The pin survives matching and re-ingestion until unpinned. Identify
+        the line by clave and line_number (from get_invoice or search).
+        """
+        with write_line(invoice_clave, line_number) as (conn, line):
+            if not conn.execute(
+                "SELECT 1 FROM catalog_product WHERE id = %s", (catalog_product_id,)
+            ).fetchone():
+                raise ValueError("Catalog Product not found")
+            if line["method"] == "manual" and (
+                line["catalog_product_id"] == catalog_product_id
+            ):
+                return unchanged(invoice_clave, line_number)
+            conn.execute(
+                """INSERT INTO line_override
+                       (invoice_clave, line_number, pinned_catalog_product_id)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (invoice_clave, line_number) DO UPDATE
+                   SET pinned_catalog_product_id = EXCLUDED.pinned_catalog_product_id""",
+                (invoice_clave, line_number, catalog_product_id),
+            )
+            conn.execute(
+                """INSERT INTO product_match (invoice_id, line_number,
+                       catalog_product_id, method, lookup_key, matched_at)
+                   VALUES (%s, %s, %s, 'manual', 'manual', now())
+                   ON CONFLICT (invoice_id, line_number) DO UPDATE SET
+                       catalog_product_id = EXCLUDED.catalog_product_id,
+                       method = 'manual', lookup_key = 'manual',
+                       matched_at = EXCLUDED.matched_at""",
+                (line["invoice_id"], line_number, catalog_product_id),
+            )
+            return record(
+                conn,
+                "pin_product_match",
+                invoice_clave,
+                line_number,
+                {
+                    "catalog_product_id": line["catalog_product_id"],
+                    "method": line["method"],
+                },
+                {"catalog_product_id": catalog_product_id, "method": "manual"},
+            )
+
+    def unpin_product_match(invoice_clave: str, line_number: int) -> dict:
+        """Remove a pin; the line is re-matched automatically on the next match run."""
+        with write_line(invoice_clave, line_number) as (conn, line):
+            if line["method"] != "manual":
+                return unchanged(invoice_clave, line_number)
+            conn.execute(
+                """UPDATE line_override SET pinned_catalog_product_id = NULL
+                   WHERE invoice_clave = %s AND line_number = %s""",
+                (invoice_clave, line_number),
+            )
+            drop_empty_override(conn, invoice_clave, line_number)
+            conn.execute(
+                "DELETE FROM product_match WHERE invoice_id = %s AND line_number = %s",
+                (line["invoice_id"], line_number),
+            )
+            # Make the line eligible for the code matcher and LLM fallback now.
+            conn.execute(
+                """UPDATE invoice_line SET match_attempted_at = NULL,
+                       fallback_attempted_at = NULL
+                   WHERE invoice_id = %s AND line_number = %s""",
+                (line["invoice_id"], line_number),
+            )
+            return record(
+                conn,
+                "unpin_product_match",
+                invoice_clave,
+                line_number,
+                {"catalog_product_id": line["catalog_product_id"], "method": "manual"},
+                {"catalog_product_id": None, "method": None},
+            )
+
+    def set_ignored(tool: str, invoice_clave: str, line_number: int, ignored: bool):
+        with write_line(invoice_clave, line_number) as (conn, line):
+            if line["ignored"] is ignored:
+                return unchanged(invoice_clave, line_number)
+            conn.execute(
+                """INSERT INTO line_override (invoice_clave, line_number, ignored)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (invoice_clave, line_number) DO UPDATE
+                   SET ignored = EXCLUDED.ignored""",
+                (invoice_clave, line_number, ignored),
+            )
+            drop_empty_override(conn, invoice_clave, line_number)
+            return record(
+                conn,
+                tool,
+                invoice_clave,
+                line_number,
+                {"ignored": not ignored},
+                {"ignored": ignored},
+            )
+
+    def ignore_invoice_line(invoice_clave: str, line_number: int) -> dict:
+        """Exclude an Invoice Line from spending totals and matching.
+
+        The line stays visible in search results, marked 🚫.
+        """
+        return set_ignored("ignore_invoice_line", invoice_clave, line_number, True)
+
+    def unignore_invoice_line(invoice_clave: str, line_number: int) -> dict:
+        """Count an ignored Invoice Line in spending totals again."""
+        return set_ignored("unignore_invoice_line", invoice_clave, line_number, False)
+
+    for tool in (
+        pin_product_match,
+        unpin_product_match,
+        ignore_invoice_line,
+        unignore_invoice_line,
+    ):
+        server.add_tool(tool, annotations=write_annotations)
+
+    def list_changes(limit: Annotated[int, Field(ge=1, le=50)] = 20) -> dict:
+        """The most recent Chat corrections (pins and ignores), newest first."""
+        with read_only_connection(row_factory=psycopg.rows.dict_row) as conn:
+            rows = conn.execute(
+                """SELECT changed_at, tool, invoice_clave, line_number, old, new
+                   FROM change_log WHERE owner = %s ORDER BY id DESC LIMIT %s""",
+                (owner, limit),
+            ).fetchall()
+        for row in rows:
+            row["changed_at"] = row["changed_at"].astimezone(COSTA_RICA).isoformat()
+        return {"changes": rows}
+
+    def list_overrides(condition: sql.SQL) -> dict:
+        with read_only_connection(row_factory=psycopg.rows.dict_row) as conn:
+            rows = conn.execute(
+                sql.SQL("""SELECT o.invoice_clave, o.line_number, l.description,
+                          p.id AS catalog_product_id, p.name AS product_name
+                   FROM line_override o
+                   JOIN invoice i ON i.clave = o.invoice_clave
+                   JOIN invoice_line l
+                     ON l.invoice_id = i.id AND l.line_number = o.line_number
+                   LEFT JOIN catalog_product p ON p.id = o.pinned_catalog_product_id
+                   WHERE i.owner = %s AND {condition}
+                   ORDER BY i.issued_at DESC, o.line_number LIMIT 50""").format(
+                    condition=condition
+                ),
+                (owner,),
+            ).fetchall()
+        return {"lines": rows}
+
+    def list_pinned() -> dict:
+        """Invoice Lines whose Product Match the user pinned (📌)."""
+        return list_overrides(sql.SQL("o.pinned_catalog_product_id IS NOT NULL"))
+
+    def list_ignored() -> dict:
+        """Invoice Lines the user excluded from spending totals (🚫)."""
+        return list_overrides(sql.SQL("o.ignored"))
+
+    for tool in (list_changes, list_pinned, list_ignored):
+        server.add_tool(
+            tool,
+            annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+        )
+
     app = server.streamable_http_app()
 
     async def authenticate(request, call_next):

@@ -13,6 +13,11 @@ CATALOG_ADAPTERS = {"3102007223": "vtex", "3101231707": "bloomreach"}
 
 logger = logging.getLogger(__name__)
 
+# True unless the user ignored this Invoice Line (ADR-0001). Needs aliases
+# i (invoice) and l (invoice_line); totals and matchers apply it.
+NOT_IGNORED = """NOT EXISTS (SELECT 1 FROM line_override o
+    WHERE o.invoice_clave = i.clave AND o.line_number = l.line_number AND o.ignored)"""
+
 
 def match_products(
     database_url: str,
@@ -24,12 +29,12 @@ def match_products(
     now = now or datetime.now(UTC)
     with psycopg.connect(database_url) as conn:
         lines = conn.execute(
-            """SELECT l.invoice_id, l.line_number, i.store_id, s.catalog_adapter,
+            f"""SELECT l.invoice_id, l.line_number, i.store_id, s.catalog_adapter,
                       l.commercial_code_type, l.commercial_code
                FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                JOIN store s ON s.id = i.store_id
                LEFT JOIN product_match m USING (invoice_id, line_number)
-               WHERE m.invoice_id IS NULL
+               WHERE m.invoice_id IS NULL AND {NOT_IGNORED}
                  AND (l.match_attempted_at IS NULL OR l.match_attempted_at <= %s)
                ORDER BY l.invoice_id, l.line_number""",
             (now - timedelta(days=7),),
@@ -183,6 +188,18 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                         line.cabys,
                     ),
                 )
+            # Re-apply the user's pins, which the DELETE above cascaded away.
+            conn.execute(
+                """INSERT INTO product_match (invoice_id, line_number,
+                       catalog_product_id, method, lookup_key, matched_at)
+                   SELECT l.invoice_id, l.line_number, o.pinned_catalog_product_id,
+                          'manual', 'manual', now()
+                   FROM line_override o JOIN invoice_line l
+                     ON l.invoice_id = %s AND l.line_number = o.line_number
+                   WHERE o.invoice_clave = %s
+                     AND o.pinned_catalog_product_id IS NOT NULL""",
+                (invoice_id, invoice.clave),
+            )
         mailbox.add_label(message.id, "cartiq/processed")
         count += 1
     with psycopg.connect(database_url) as conn:

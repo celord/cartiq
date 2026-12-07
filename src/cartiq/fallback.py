@@ -16,6 +16,7 @@ import httpx
 import psycopg
 
 from cartiq.embeddings import EmbeddingClient
+from cartiq.pipeline import NOT_IGNORED
 
 logger = logging.getLogger(__name__)
 
@@ -113,11 +114,11 @@ def match_fallback(
     now = now or datetime.now(UTC)
     with psycopg.connect(database_url) as conn:
         lines = conn.execute(
-            """SELECT l.invoice_id, l.line_number, i.store_id, l.description,
+            f"""SELECT l.invoice_id, l.line_number, i.store_id, l.description,
                       l.cabys_code, l.quantity, l.unit, l.unit_price
                FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                LEFT JOIN product_match m USING (invoice_id, line_number)
-               WHERE i.owner = %s AND m.invoice_id IS NULL
+               WHERE i.owner = %s AND m.invoice_id IS NULL AND {NOT_IGNORED}
                  AND l.match_attempted_at IS NOT NULL
                  AND (l.fallback_attempted_at IS NULL
                       OR l.fallback_attempted_at <= %s)

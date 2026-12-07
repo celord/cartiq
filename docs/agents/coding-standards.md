@@ -31,13 +31,16 @@ datetime.fromisoformat(text).astimezone(COSTA_RICA)
 
 Never hardcode `America/Costa_Rica` or other timezone strings.
 
-## 4. MCP is read-only
+## 4. MCP reads are read-only; MCP writes are narrow and audited
 
-The MCP service runs read-only transactions. It cannot modify data.
+Decided in ADR-0001 (`docs/adr/0001-chat-write-tools.md`).
 
-- All MCP endpoints use read-only transactions
-- `run_sql` enforces the `cartiq_sql_reader` role
-- No INSERT/UPDATE/DELETE allowed via MCP
+1. Read paths stay untouched: `run_sql`, `sql_security.py`, and the `cartiq_sql_reader` role keep enforcing read-only transactions. No generic SQL write path, ever.
+2. Writes only through the named write tools (`pin_product_match`, `unpin_product_match`, `ignore_invoice_line`, `unignore_invoice_line`). Never free-form SQL UPDATE/INSERT/DELETE.
+3. Every write tool is owner-scoped and idempotent.
+4. Every write lands with a `change_log` entry in the same transaction.
+5. Chat-initiated writes are confirm-first with single-use tokens.
+6. New write tools require a recorded decision (ticket), not ad-hoc addition.
 
 ## 5. No caller data formatted into SQL
 

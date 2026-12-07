@@ -32,7 +32,7 @@ re-ingestion, unlike database ids.
 | Tool | Effect |
 |---|---|
 | `pin_product_match(invoice_clave, line_number, catalog_product)` | Sets the Invoice Line's Product Match to an **existing** Catalog Product with `method = 'manual'`. The line keeps its match row, so the weekly code matcher (which fills only unmatched lines) never overwrites it; the LLM fallback must skip `method='manual'` rows. |
-| `unpin_product_match(invoice_clave, line_number)` | Removes the pin; the line becomes matchable and **re-matches immediately** (code matcher, then LLM fallback if needed). |
+| `unpin_product_match(invoice_clave, line_number)` | Removes the pin; the line becomes matchable and is re-matched by the worker's next match run (code matcher, then LLM fallback if needed). *Amended in #39: the MCP server holds no catalog clients, so the 30-minute worker job re-matches the line, not the tool call itself.* |
 | `ignore_invoice_line(invoice_clave, line_number)` | Excludes the Invoice Line from spending totals and CABYS grouping. The line stays in search results; the code matcher and LLM fallback skip it (including the weekly retry). |
 | `unignore_invoice_line(invoice_clave, line_number)` | Restores the line to totals, grouping, and matching. |
 | `list_changes(...)` | Queryable append-only audit history (old → new values). |

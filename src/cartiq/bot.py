@@ -9,12 +9,14 @@ import html
 import json
 import logging
 import re
+import secrets
 from datetime import datetime
 
 import httpx
 import psycopg
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from psycopg.types.json import Json
 
 from cartiq.config import BotSettings
 from cartiq.timezone import COSTA_RICA
@@ -25,8 +27,20 @@ ERROR_MESSAGE = "No pude consultar tus compras ahora, intenta de nuevo."
 HELP_MESSAGE = (
     "Pregúntame sobre tus compras. Por ejemplo:\n"
     "• ¿Cuándo compré arroz?\n• ¿Cuánto gasté este mes?\n"
+    "• Ignora la línea 2 de esa factura\n• Esa línea es Arroz Tío Pelón\n"
+    "Los cambios se aplican solo cuando tocas ✅ Confirmar; 📌 marca un producto "
+    "fijado y 🚫 una línea ignorada.\n"
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
+WRITE_PROMPT = (
+    " Para corregir datos usa pin_product_match (fija el producto de una línea), "
+    "unpin_product_match, ignore_invoice_line (excluye una línea de los totales) o "
+    "unignore_invoice_line; identifica la línea con clave y line_number de "
+    "search_purchases o get_invoice. Estos cambios esperan a que el usuario toque "
+    "✅ Confirmar; dile que confirme con el botón. list_changes, list_pinned y "
+    "list_ignored muestran el historial y los cambios activos."
+)
+CONFIRM, CANCEL = "ok:", "no:"
 
 # Turns older than this are dropped from memory and pruned from the table.
 TURN_CUTOFF = "now() - interval '24 hours'"
@@ -155,8 +169,101 @@ class Bot:
             raise RuntimeError("Telegram API request failed")
         return data["result"]
 
-    async def answer(self, chat_id: int, text: str) -> str:
+    def propose(self, chat_id: int, tool: str, arguments: dict) -> str:
+        """Store a write awaiting confirmation; return its single-use token."""
+        token = secrets.token_urlsafe(16)
+        with psycopg.connect(self.database_url) as conn:
+            conn.execute(
+                """INSERT INTO pending_write (token, chat_id, tool, arguments)
+                   VALUES (%s, %s, %s, %s)""",
+                (token, chat_id, tool, Json(arguments)),
+            )
+        return token
+
+    async def send_proposal(self, chat_id: int, tool: str, arguments: dict) -> None:
+        token = self.propose(chat_id, tool, arguments)
+        details = ", ".join(f"{key}={value}" for key, value in arguments.items())
+        await self.telegram(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": f"¿Confirmas {tool}({details})?",
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [
+                            {"text": "✅ Confirmar", "callback_data": CONFIRM + token},
+                            {"text": "❌ Cancelar", "callback_data": CANCEL + token},
+                        ]
+                    ]
+                },
+            },
+        )
+
+    async def handle_callback(self, query: dict) -> None:
+        """Apply or discard a proposed write; each token lands at most once."""
+        message = query.get("message") or {}
+        chat = message.get("chat") or {}
+        data = query.get("data")
+        if (
+            chat.get("type") != "private"
+            or (query.get("from") or {}).get("id") not in self.allowed_user_ids
+            or not isinstance(data, str)
+            or not data.startswith((CONFIRM, CANCEL))
+        ):
+            return
+        with psycopg.connect(self.database_url) as conn:
+            pending = conn.execute(
+                """UPDATE pending_write SET consumed_at = now()
+                   WHERE token = %s AND chat_id = %s AND consumed_at IS NULL
+                   RETURNING tool, arguments""",
+                (data.split(":", 1)[1], chat["id"]),
+            ).fetchone()
+        if pending is None:
+            reply = "Ya procesado."
+        elif data.startswith(CANCEL):
+            reply = "Cancelado."
+        else:
+            try:
+                result = await self.mcp.call_tool(*pending)
+                if result.isError:
+                    raise RuntimeError("write tool failed")
+                changed = (result.structuredContent or {}).get("changed", True)
+                reply = "Hecho ✅" if changed else "Ya estaba así."
+            except Exception as error:  # noqa: BLE001 - the user must get a reply
+                logger.error("Write failed (%s)", type(error).__name__)
+                reply = "No pude aplicar el cambio; intenta de nuevo."
+                # Nothing was written: release the token so a retap retries.
+                with psycopg.connect(self.database_url) as conn:
+                    conn.execute(
+                        "UPDATE pending_write SET consumed_at = NULL WHERE token = %s",
+                        (data.split(":", 1)[1],),
+                    )
+                pending = None
+        await self.telegram(
+            "answerCallbackQuery", {"callback_query_id": query["id"], "text": reply}
+        )
+        if pending is not None:
+            await self.telegram(
+                "editMessageReplyMarkup",
+                {
+                    "chat_id": chat["id"],
+                    "message_id": message["message_id"],
+                    "reply_markup": {"inline_keyboard": []},
+                },
+            )
+            await self.telegram("sendMessage", {"chat_id": chat["id"], "text": reply})
+
+    async def answer(
+        self, chat_id: int, text: str, proposals: list | None = None
+    ) -> str:
+        """Answer through the tool loop; write tool calls go to *proposals*."""
+        proposals = [] if proposals is None else proposals
         tools = await self.mcp.list_tools()
+        write_tools = {
+            tool.name
+            for tool in tools.tools
+            if not (tool.annotations and tool.annotations.readOnlyHint)
+        }
         definitions = [
             {
                 "type": "function",
@@ -172,7 +279,8 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos.",
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos."
+                + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),
             {"role": "user", "content": text},
@@ -206,10 +314,14 @@ class Bot:
             )
             for call in calls:
                 function = call["function"]
-                result = await self.mcp.call_tool(
-                    function["name"], json.loads(function["arguments"])
-                )
-                content = result.structuredContent
+                arguments = json.loads(function["arguments"])
+                if function["name"] in write_tools:
+                    # Confirm-first: the write lands only on the user's tap.
+                    proposals.append((function["name"], arguments))
+                    content = {"status": "awaiting_confirmation"}
+                else:
+                    result = await self.mcp.call_tool(function["name"], arguments)
+                    content = result.structuredContent
                 if content is None:
                     content = "\n".join(
                         item.text for item in result.content if item.type == "text"
@@ -297,6 +409,9 @@ class Bot:
         return f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
 
     async def handle_update(self, update: dict) -> None:
+        if "callback_query" in update:
+            await self.handle_callback(update["callback_query"])
+            return
         message = update.get("message") or {}
         chat = message.get("chat") or {}
         sender = message.get("from") or {}
@@ -343,9 +458,10 @@ class Bot:
                             "Typing indicator failed (%s)", type(error).__name__
                         )
 
+            proposals: list = []
             task = asyncio.create_task(keep_typing())
             try:
-                answer = await self.answer(chat_id, text)
+                answer = await self.answer(chat_id, text, proposals)
             finally:
                 task.cancel()
                 try:
@@ -356,13 +472,16 @@ class Bot:
             # HTTP exception text can contain secret-bearing Telegram URLs.
             logger.error("Bot request failed (%s)", type(error).__name__)
             answer = ERROR_MESSAGE
+            proposals = []  # never offer a write from a failed answer
         for chunk in split_html(telegram_html(answer)):
             await self.telegram(
                 "sendMessage", {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"}
             )
+        for tool, arguments in proposals:
+            await self.send_proposal(chat_id, tool, arguments)
 
     async def poll_once(self, offset: int | None) -> int | None:
-        payload = {"timeout": 30, "allowed_updates": ["message"]}
+        payload = {"timeout": 30, "allowed_updates": ["message", "callback_query"]}
         if offset is not None:
             payload["offset"] = offset
         updates = await self.telegram("getUpdates", payload)

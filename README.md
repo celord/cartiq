@@ -181,7 +181,8 @@ Connect an MCP Streamable HTTP client to `http://localhost:8000/mcp` with
 `Authorization: Bearer <token>`; other Compose services can use
 `http://mcp:8000/mcp`. The port is bound to localhost. HTTP does not encrypt
 the token, so do not expose it to untrusted networks without TLS. The service
-does not run migrations and its queries use read-only transactions.
+does not run migrations. Its read tools use read-only transactions; the four
+write tools below are the only way it changes data.
 
 `search_purchases` accepts optional Spanish keyword `query`, inclusive `from`
 and `to` dates (`YYYY-MM-DD`, Costa Rica local time), and a case-insensitive
@@ -230,6 +231,32 @@ an administrator must grant that user `cartiq_sql_reader` as well. Never grant
 the reader role access to additional sensitive tables, membership in other roles,
 or login/superuser/BYPASSRLS privileges.
 
+### Write tools: pin a Product Match, ignore an Invoice Line
+
+Decided in `docs/adr/0001-chat-write-tools.md`. Each write tool identifies an
+Invoice Line by `invoice_clave` and `line_number` (both returned by
+`search_purchases`, `semantic_search` and `get_invoice`, alongside
+`catalog_product_id`), is owner-scoped and idempotent (repeating a call
+returns `"changed": false`), and appends an entry to the `change_log` table in
+the same transaction. There is no generic SQL write path.
+
+- `pin_product_match(invoice_clave, line_number, catalog_product_id)` sets the
+  line's Product Match to an existing Catalog Product with `method = 'manual'`.
+  The matchers never replace a pin.
+- `unpin_product_match(invoice_clave, line_number)` removes the pin and makes
+  the line eligible for matching again; the worker's next `match` run (every 30
+  minutes) re-matches it.
+- `ignore_invoice_line` / `unignore_invoice_line` exclude a line from (or
+  restore it to) `spending_summary` and the matchers. Ignored lines stay in
+  search results and `get_invoice`, and `run_sql` does not see them.
+- `list_changes(limit)` returns the latest change-log entries; `list_pinned`
+  and `list_ignored` list the lines currently overridden.
+
+Pinned lines show 📌 and ignored lines 🚫 in front of their name in search
+results and `get_invoice`. Overrides live in `line_override`, keyed by clave and
+line number, so they survive re-ingesting an Invoice. `change_log` rejects
+UPDATE and DELETE.
+
 ## Telegram bot
 
 Add these sections to `~/.config/cartiq/config.toml` alongside the `[mcp]`
@@ -268,6 +295,13 @@ The bot remembers the last 10 messages per chat for up to 24 hours. Use
 `/start` for examples, `/nuevo` to clear the conversation and `/estado` to
 check ingestion, unmatched lines and CABYS health. If the model fails or
 returns an empty response, the bot retries once and then uses `fallback_model`.
+
+Corrections such as "ignore that line" or "that line is Arroz Tío Pelón" are
+confirm-first. The bot never runs a write tool directly. It replies with a
+✅ Confirmar / ❌ Cancelar keyboard, and the write lands only when you tap
+Confirmar. Each button holds a single-use token (`pending_write`), so a double
+tap or a retried callback applies the change once and the second tap answers
+"Ya procesado.".
 
 ## CABYS catalog
 
