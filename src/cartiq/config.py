@@ -16,6 +16,8 @@ from pathlib import Path
 
 from cartiq.cabys import DEFAULT_SOURCE_URL
 from cartiq.embeddings import DEFAULT_MODEL as DEFAULT_EMBEDDING_MODEL
+from cartiq.fallback import DEFAULT_LIMIT as DEFAULT_FALLBACK_LIMIT
+from cartiq.fallback import DEFAULT_MATCHER_MODEL
 
 CONFIG_DIR_ENV = "CARTIQ_CONFIG_DIR"
 DEFAULT_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
@@ -36,6 +38,7 @@ class EmbeddingSettings:
     base_url: str
     key_file: Path
     model: str = DEFAULT_EMBEDDING_MODEL
+    matcher_model: str = DEFAULT_MATCHER_MODEL
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class Config:
     gmail: GmailSettings | None
     cabys_source_url: str = DEFAULT_SOURCE_URL
     embeddings: EmbeddingSettings | None = None
+    fallback_limit: int = DEFAULT_FALLBACK_LIMIT
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,7 @@ def load_config(directory: str | Path) -> Config:
         gmail=gmail,
         cabys_source_url=_parse_cabys_source_url(raw, path),
         embeddings=_parse_embeddings(raw, directory, path),
+        fallback_limit=_parse_fallback_limit(raw, path),
     )
 
 
@@ -125,14 +130,30 @@ def _parse_embeddings(raw: dict, directory: Path, path: Path) -> EmbeddingSettin
         llm.get("base_url", DEFAULT_LLM_BASE_URL),
         llm.get("key_file", "openrouter.key"),
         llm.get("embedding_model", DEFAULT_EMBEDDING_MODEL),
+        llm.get("matcher_model", DEFAULT_MATCHER_MODEL),
     )
     if any(not isinstance(value, str) or not value.strip() for value in values):
         raise ValueError(
-            f"{path}: llm.base_url, llm.key_file and llm.embedding_model"
-            " must be non-empty strings"
+            f"{path}: llm.base_url, llm.key_file, llm.embedding_model and"
+            " llm.matcher_model must be non-empty strings"
         )
-    base_url, key_file, model = (value.strip() for value in values)
-    return EmbeddingSettings(base_url, _resolve(directory, key_file), model)
+    base_url, key_file, model, matcher_model = (value.strip() for value in values)
+    return EmbeddingSettings(
+        base_url, _resolve(directory, key_file), model, matcher_model
+    )
+
+
+def _parse_fallback_limit(raw: dict, path: Path) -> int:
+    """``[matcher] fallback_limit``: Invoice Lines per fallback run."""
+    matcher = raw.get("matcher", {})
+    limit = (
+        matcher.get("fallback_limit", DEFAULT_FALLBACK_LIMIT)
+        if isinstance(matcher, dict)
+        else None
+    )
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"{path}: matcher.fallback_limit must be a positive integer")
+    return limit
 
 
 def load_cabys_source_url(directory: str | Path) -> str:
