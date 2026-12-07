@@ -17,14 +17,24 @@ must stay owner-scoped, reversible where possible, and audited.
 
 ## Decision
 
+### Considered options for "fix a Product Match"
+
+Issue #36 offered three: **pin** (chosen), **replace** (overwrite the match, but re-running
+matching could overwrite it again), and **rerun** (a pin is only a hint; a full re-match can
+replace it). Pin won: least surprising ("I said this is X, the system says X until I say
+otherwise"), naturally idempotent, and it gives un-pin a clean inverse.
+
 ### Tool surface
+
+An Invoice Line is identified by the invoice's `clave` + `line_number` — stable across
+re-ingestion, unlike database ids.
 
 | Tool | Effect |
 |---|---|
-| `pin_product_match(line, catalog_product)` | Sets the Invoice Line's Product Match to an **existing** Catalog Product with `method = 'manual'`. Matchers (code, semantic, LLM fallback) never touch a pinned line again, and the weekly matcher retry is suppressed for it. |
-| `unpin_product_match(line)` | Removes the pin; the line becomes matchable and **re-matches immediately** (code/semantic, then LLM fallback if needed). |
-| `ignore_invoice_line(line)` | Excludes the Invoice Line from spending totals and CABYS grouping. The line stays in search results; the LLM fallback and matcher skip it. |
-| `unignore_invoice_line(line)` | Restores the line to totals, grouping, and matching. |
+| `pin_product_match(invoice_clave, line_number, catalog_product)` | Sets the Invoice Line's Product Match to an **existing** Catalog Product with `method = 'manual'`. The line keeps its match row, so the weekly code matcher (which fills only unmatched lines) never overwrites it; the LLM fallback must skip `method='manual'` rows. |
+| `unpin_product_match(invoice_clave, line_number)` | Removes the pin; the line becomes matchable and **re-matches immediately** (code matcher, then LLM fallback if needed). |
+| `ignore_invoice_line(invoice_clave, line_number)` | Excludes the Invoice Line from spending totals and CABYS grouping. The line stays in search results; the code matcher and LLM fallback skip it (including the weekly retry). |
+| `unignore_invoice_line(invoice_clave, line_number)` | Restores the line to totals, grouping, and matching. |
 | `list_changes(...)` | Queryable append-only audit history (old → new values). |
 | `list_ignored` / `list_pinned` views | Discoverability without remembering line identities. |
 
@@ -43,8 +53,10 @@ Scope rules:
   `allowed_updates`).
 - **Single-use confirmation tokens**: a double-tap or a retried callback lands the write exactly
   once ("already done" on the second tap).
+- **Retry after timeout is safe by construction**: every write is idempotent, so a retried
+  request either finds the token already consumed ("already done") or re-applies identical state.
 - **No expiry** in v1: single user, owner-scoped, idempotent writes make a stale confirm
-  harmless. Add expiry if Telegram retries-after-timeout ever bite.
+  harmless. Add expiry if Telegram retries ever bite.
 
 ### Audit trail
 
@@ -53,6 +65,9 @@ Scope rules:
 - System-initiated changes (e.g. the automatic re-match after un-pin) are **not** logged: they
   are reproducible and visible via the match's `method` field.
 - History is queryable from the Chat (`list_changes`).
+- The log is written only by the write tools (server-side) and readable only by the owner;
+  entries are append-only — nothing edits or deletes them, and no one but a future write tool
+  can change what a later write records.
 
 ### Visibility
 
