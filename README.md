@@ -199,7 +199,7 @@ and an optional Store name substring that only selects which product groups are
 found. Each group (`product_group`, `name`) lists, per Store, the `latest` and
 `lowest` unit price paid with its `date`, `currency` and, when the Catalog
 Product's size parses (`kg`, `g`, `L`, `ml`, units), a `price_per` price per
-1 kg, 1 L or unit; the size is omitted otherwise. `cross_store` is true when the
+1 kg, 1 L or unit, computed per line from that line's own Catalog Product size (so one Store may show it while another does not); it is omitted otherwise. A Store with purchases in several currencies gets one entry per currency, never mixed. `cross_store` is true when the
 group was bought at more than one Store; an ungrouped product reports
 `false` with its single-Store prices. Prices come only from the owner's
 Invoice Lines (ignored lines are excluded, pinned lines count with their pinned

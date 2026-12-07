@@ -416,7 +416,8 @@ def create_app(
             if per is not None:
                 entry["price_per"] = per
             stores = groups.setdefault(key, {"name": name, "stores": {}})["stores"]
-            seen = stores.setdefault(store_name, {"store": store_name})
+            # A Store's currencies are never mixed: each gets its own summary.
+            seen = stores.setdefault((store_name, currency), {"store": store_name})
             # Rows arrive oldest first: the last is the latest, and a tie on
             # price goes to the more recent purchase.
             seen["latest"] = entry
@@ -430,7 +431,7 @@ def create_app(
                 {
                     "product_group": key,
                     "name": group["name"],
-                    "cross_store": len(group["stores"]) > 1,
+                    "cross_store": len({name for name, _ in group["stores"]}) > 1,
                     "stores": list(group["stores"].values()),
                 }
                 for key, group in ordered[:50]

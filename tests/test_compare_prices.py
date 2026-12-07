@@ -201,3 +201,64 @@ def test_empty_query_is_rejected(db):
             assert result.isError
 
     anyio.run(run)
+
+
+def test_currencies_at_one_store_are_summarized_separately(db):
+    seed(db)
+    with psycopg.connect(db) as conn:
+        [product] = conn.execute(
+            "SELECT id FROM catalog_product WHERE code = 'w-milk'"
+        ).fetchone()
+        [invoice] = conn.execute(
+            """INSERT INTO invoice (clave, owner, store_id, document_type,
+                   numero_consecutivo, issued_at, currency, total, raw_xml,
+                   gmail_message_id, gmail_link)
+               VALUES (%s, 'test-owner', 'walmart', 'FE', 'u', %s, 'USD', 5, '',
+                   'u', '') RETURNING id""",
+            (f"{99:050d}", "2026-02-15T12:00:00Z"),
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO invoice_line (invoice_id, line_number, cabys_code,
+                   commercial_code_type, commercial_code, description,
+                   quantity, unit, unit_price, line_total)
+               VALUES (%s, 1, %s, '04', '1', 'LINEA', 1, 'Unid', 5, 5)""",
+            (invoice, CABYS),
+        )
+        conn.execute(
+            "INSERT INTO product_match VALUES (%s, 1, %s, 'test', 'k', %s)",
+            (invoice, product, NOW),
+        )
+
+    [group] = compare(db, "leche")["groups"]
+
+    walmart = [s for s in group["stores"] if s["store"] == "Walmart"]
+    assert {s["latest"]["currency"]: s for s in walmart}.keys() == {"CRC", "USD"}
+    by_currency = {s["latest"]["currency"]: s for s in walmart}
+    assert by_currency["USD"]["lowest"]["unit_price"] == "5"
+    assert by_currency["CRC"]["lowest"]["unit_price"] == "5"
+    assert all(s["lowest"]["currency"] == s["latest"]["currency"] for s in walmart)
+    assert group["cross_store"] is True
+
+
+def test_pinned_line_counts_under_its_pinned_product(db):
+    ids, claves = seed(db)
+    ignore(db, claves["w3"])
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "pin_product_match",
+                {
+                    "invoice_clave": claves["r1"],
+                    "line_number": 1,
+                    "catalog_product_id": ids["w-milk"],
+                },
+            )
+            assert not result.isError
+            result = await session.call_tool("compare_prices", {"query": "leche"})
+            return json.loads(result.content[0].text)
+
+    [group] = anyio.run(run)["groups"]
+    walmart = next(s for s in group["stores"] if s["store"] == "Walmart")
+    assert walmart["lowest"]["unit_price"] == "900"
+    assert walmart["lowest"]["date"] == "2026-02-22"

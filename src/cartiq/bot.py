@@ -280,7 +280,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño)."
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda."
                 + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),
