@@ -112,3 +112,4 @@ Standard #6 (README updated with behavior changes) applies to the launch commit.
 - Coding standard #1's text references a `cartiq_users.owner` column that does not exist
   (owner is a text value on `invoice`, closed over in `create_app`); stale doc, separate cleanup.
 - Discord/Slack front-ends (thin MCP clients) are unblocked by this decision.
+- Decided in [#38](https://github.com/celord/cartiq/issues/38) (built in #43): the four write tools gain a `preview: true` mode that writes nothing (and logs nothing) and returns readable old → new text for the confirmation message. It is a read-only mode of existing tools, not a new write tool, so standard #4.6 does not apply.
