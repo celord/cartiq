@@ -22,6 +22,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from cartiq.embeddings import EmbeddingClient, EmbeddingError
+from cartiq.fallback import MIN_SIMILARITY, nearest_candidates
 from cartiq.grouping import parse_size
 from cartiq.pipeline import NOT_IGNORED
 from cartiq.sql_security import validate_select
@@ -51,6 +52,8 @@ PRODUCT_SUMMARY_KEY = sql.SQL(
     "COALESCE('c' || p.canonical_product_id, 'p' || p.id, 'l' || l.description)"
 )
 
+
+CLEANUP_CANDIDATES = 3
 
 # Visible markers for Pinned and Ignored Invoice Lines (ADR-0001); needs
 # aliases m (product_match) and o (line_override).
@@ -546,10 +549,11 @@ def create_app(
         with psycopg.connect(database_url) as conn:
             row = conn.execute(
                 """SELECT l.invoice_id, m.catalog_product_id, m.method,
-                          COALESCE(o.ignored, false)
+                          COALESCE(o.ignored, false), l.description, p.name
                    FROM invoice i
                    JOIN invoice_line l ON l.invoice_id = i.id
                    LEFT JOIN product_match m USING (invoice_id, line_number)
+                   LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
                    LEFT JOIN line_override o
                      ON o.invoice_clave = i.clave AND o.line_number = l.line_number
                    WHERE i.owner = %s AND i.clave = %s AND l.line_number = %s
@@ -558,7 +562,7 @@ def create_app(
             ).fetchone()
             if row is None:
                 raise ValueError("Invoice Line not found")
-            invoice_id, product_id, method, ignored = row
+            invoice_id, product_id, method, ignored, description, product_name = row
             yield (
                 conn,
                 {
@@ -566,6 +570,8 @@ def create_app(
                     "catalog_product_id": product_id,
                     "method": method,
                     "ignored": ignored,
+                    "description": description,
+                    "product_name": product_name,
                 },
             )
 
@@ -588,6 +594,18 @@ def create_app(
             "line_number": line_number,
         }
 
+    def preview_result(line_number, line, old, new) -> dict:
+        """A write tool's dry run: readable old → new text, nothing written."""
+        return {
+            "preview": f"Línea {line_number} «{line['description']}»: {old} → {new}",
+            "changed": old != new,
+        }
+
+    def current_match(line) -> str:
+        if line["product_name"] is None:
+            return "(sin producto)"
+        return ("📌 " if line["method"] == "manual" else "") + line["product_name"]
+
     def drop_empty_override(conn, invoice_clave, line_number):
         conn.execute(
             """DELETE FROM line_override WHERE invoice_clave = %s AND line_number = %s
@@ -596,18 +614,31 @@ def create_app(
         )
 
     def pin_product_match(
-        invoice_clave: str, line_number: int, catalog_product_id: int
+        invoice_clave: str,
+        line_number: int,
+        catalog_product_id: int,
+        preview: bool = False,
     ) -> dict:
         """Fix an Invoice Line's Product Match to an existing Catalog Product.
 
         The pin survives matching and re-ingestion until unpinned. Identify
         the line by clave and line_number (from get_invoice or search).
+        With preview true, validate and describe the change without writing.
         """
         with write_line(invoice_clave, line_number) as (conn, line):
-            if not conn.execute(
-                "SELECT 1 FROM catalog_product WHERE id = %s", (catalog_product_id,)
-            ).fetchone():
+            product = conn.execute(
+                "SELECT name FROM catalog_product WHERE id = %s", (catalog_product_id,)
+            ).fetchone()
+            if not product:
                 raise ValueError("Catalog Product not found")
+            if preview:
+                new = f"📌 {product[0]}"
+                if (
+                    line["method"] == "manual"
+                    and line["catalog_product_id"] == catalog_product_id
+                ):
+                    new = current_match(line)
+                return preview_result(line_number, line, current_match(line), new)
             if line["method"] == "manual" and (
                 line["catalog_product_id"] == catalog_product_id
             ):
@@ -642,11 +673,23 @@ def create_app(
                 {"catalog_product_id": catalog_product_id, "method": "manual"},
             )
 
-    def unpin_product_match(invoice_clave: str, line_number: int) -> dict:
-        """Remove a pin; the line is re-matched automatically on the next match run."""
+    def unpin_product_match(
+        invoice_clave: str, line_number: int, preview: bool = False
+    ) -> dict:
+        """Remove a pin; the line is re-matched automatically on the next match run.
+
+        With preview true, describe the change without writing.
+        """
         with write_line(invoice_clave, line_number) as (conn, line):
             if line["method"] != "manual":
+                if preview:
+                    text = current_match(line)
+                    return preview_result(line_number, line, text, text)
                 return unchanged(invoice_clave, line_number)
+            if preview:
+                return preview_result(
+                    line_number, line, current_match(line), "(sin producto)"
+                )
             conn.execute(
                 """UPDATE line_override SET pinned_catalog_product_id = NULL
                    WHERE invoice_clave = %s AND line_number = %s""",
@@ -673,8 +716,15 @@ def create_app(
                 {"catalog_product_id": None, "method": None},
             )
 
-    def set_ignored(tool: str, invoice_clave: str, line_number: int, ignored: bool):
+    def set_ignored(
+        tool: str, invoice_clave: str, line_number: int, ignored: bool, preview: bool
+    ):
         with write_line(invoice_clave, line_number) as (conn, line):
+            if preview:
+                label = {True: "🚫 ignorada", False: "contada en los totales"}
+                return preview_result(
+                    line_number, line, label[line["ignored"]], label[ignored]
+                )
             if line["ignored"] is ignored:
                 return unchanged(invoice_clave, line_number)
             conn.execute(
@@ -694,16 +744,28 @@ def create_app(
                 {"ignored": ignored},
             )
 
-    def ignore_invoice_line(invoice_clave: str, line_number: int) -> dict:
+    def ignore_invoice_line(
+        invoice_clave: str, line_number: int, preview: bool = False
+    ) -> dict:
         """Exclude an Invoice Line from spending totals and matching.
 
-        The line stays visible in search results, marked 🚫.
+        The line stays visible in search results, marked 🚫. With preview
+        true, describe the change without writing.
         """
-        return set_ignored("ignore_invoice_line", invoice_clave, line_number, True)
+        return set_ignored(
+            "ignore_invoice_line", invoice_clave, line_number, True, preview
+        )
 
-    def unignore_invoice_line(invoice_clave: str, line_number: int) -> dict:
-        """Count an ignored Invoice Line in spending totals again."""
-        return set_ignored("unignore_invoice_line", invoice_clave, line_number, False)
+    def unignore_invoice_line(
+        invoice_clave: str, line_number: int, preview: bool = False
+    ) -> dict:
+        """Count an ignored Invoice Line in spending totals again.
+
+        With preview true, describe the change without writing.
+        """
+        return set_ignored(
+            "unignore_invoice_line", invoice_clave, line_number, False, preview
+        )
 
     for tool in (
         pin_product_match,
@@ -751,7 +813,78 @@ def create_app(
         """Invoice Lines the user excluded from spending totals (🚫)."""
         return list_overrides(sql.SQL("o.ignored"))
 
-    for tool in (list_changes, list_pinned, list_ignored):
+    def find_cleanup_candidates(
+        limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    ) -> dict:
+        """Invoice Lines worth fixing: unmatched first, then LLM-matched.
+
+        Newest first; Pinned and Ignored lines are excluded. Each line lists up
+        to 3 same-Store Catalog Product candidates for pin_product_match.
+        """
+        with read_only_connection() as conn:
+            rows = conn.execute(
+                sql.SQL("""SELECT i.clave, l.line_number, l.description, s.name,
+                          s.id, {local_date}, m.catalog_product_id, p.name
+                   FROM invoice_line l
+                   JOIN invoice i ON i.id = l.invoice_id
+                   JOIN store s ON s.id = i.store_id
+                   LEFT JOIN product_match m USING (invoice_id, line_number)
+                   LEFT JOIN catalog_product p ON p.id = m.catalog_product_id
+                   WHERE i.owner = %s AND {not_ignored}
+                     AND (m.invoice_id IS NULL OR m.method = 'llm')
+                   ORDER BY (m.invoice_id IS NULL) DESC, i.issued_at DESC,
+                            i.id DESC, l.line_number
+                   LIMIT %s""").format(
+                    local_date=LOCAL_DATE, not_ignored=sql.SQL(NOT_IGNORED)
+                ),
+                (owner, limit),
+            ).fetchall()
+            vectors: list | None = None
+            if embedder is not None and rows:
+                try:
+                    vectors = embedder.embed([row[2] for row in rows])
+                    if len(vectors) != len(rows):
+                        vectors = None
+                except EmbeddingError:
+                    vectors = None
+            lines = []
+            for index, row in enumerate(rows):
+                clave, number, description, store_name, store_id, day, mid, mname = row
+                candidates = []
+                if vectors is not None:
+                    candidates = [
+                        {
+                            key: value
+                            for key, value in candidate.items()
+                            if key not in ("code", "similarity")
+                        }
+                        for candidate in nearest_candidates(
+                            conn, store_id, vectors[index], CLEANUP_CANDIDATES
+                        )
+                        if candidate["similarity"] >= MIN_SIMILARITY
+                    ]
+                lines.append(
+                    {
+                        "invoice_clave": clave,
+                        "line_number": number,
+                        "description": description,
+                        "store": store_name,
+                        "date": str(day),
+                        "current_match": None
+                        if mid is None
+                        else {"catalog_product_id": mid, "name": mname},
+                        "candidates": candidates,
+                    }
+                )
+        result: dict = {"lines": lines}
+        if vectors is None and lines:
+            result["note"] = (
+                "candidates unavailable; use search_purchases or semantic_search "
+                "to find the Catalog Product"
+            )
+        return result
+
+    for tool in (list_changes, list_pinned, list_ignored, find_cleanup_candidates):
         server.add_tool(
             tool,
             annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),

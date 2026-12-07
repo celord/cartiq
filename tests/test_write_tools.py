@@ -261,3 +261,113 @@ def test_change_log_is_append_only(db):
     anyio.run(run)
     with psycopg.connect(db) as conn, pytest.raises(psycopg.errors.RaiseException):
         conn.execute("DELETE FROM change_log")
+
+
+def test_preview_describes_every_write_tool_and_writes_nothing(db):
+    product = seed(db)
+    line = {"invoice_clave": CLAVE, "line_number": 2}
+
+    async def run():
+        async with client(db) as session:
+            pin = data(
+                await session.call_tool(
+                    "pin_product_match",
+                    {**line, "catalog_product_id": product, "preview": True},
+                )
+            )
+            assert pin["preview"] == (
+                "Línea 2 «FRUTA FICTICIA»: (sin producto) → 📌 Arroz Tío Pelón"
+            )
+            ignore = data(
+                await session.call_tool(
+                    "ignore_invoice_line", {**line, "preview": True}
+                )
+            )
+            assert ignore["preview"] == (
+                "Línea 2 «FRUTA FICTICIA»: contada en los totales → 🚫 ignorada"
+            )
+            for tool in ("unpin_product_match", "unignore_invoice_line"):
+                # Nothing to undo: the preview says the line stays as it is.
+                result = data(await session.call_tool(tool, {**line, "preview": True}))
+                assert result["changed"] is False
+            unpin_text = data(
+                await session.call_tool(
+                    "unpin_product_match", {**line, "preview": True}
+                )
+            )["preview"]
+            assert unpin_text.endswith("(sin producto) → (sin producto)")
+
+    anyio.run(run)
+    assert match_row(db, 2) is None
+    assert changes(db) == []
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM line_override").fetchone()[0] == 0
+
+
+def test_preview_of_a_pin_and_unpin_shows_the_old_and_new_match(db):
+    product = seed(db)
+    line = {"invoice_clave": CLAVE, "line_number": 2}
+
+    async def run():
+        async with client(db) as session:
+            data(
+                await session.call_tool(
+                    "pin_product_match", {**line, "catalog_product_id": product}
+                )
+            )
+            unpin = data(
+                await session.call_tool(
+                    "unpin_product_match", {**line, "preview": True}
+                )
+            )
+            assert unpin["preview"] == (
+                "Línea 2 «FRUTA FICTICIA»: 📌 Arroz Tío Pelón → (sin producto)"
+            )
+            assert unpin["changed"] is True
+
+    anyio.run(run)
+    assert match_row(db, 2) == (product, "manual")
+    assert len(changes(db)) == 1
+
+
+def test_preview_errors_for_a_missing_line_or_product(db):
+    product = seed(db)
+
+    async def run():
+        async with client(db) as session:
+            for tool, arguments in (
+                ("ignore_invoice_line", {"invoice_clave": CLAVE, "line_number": 99}),
+                ("ignore_invoice_line", {"invoice_clave": "x" * 50, "line_number": 1}),
+                (
+                    "pin_product_match",
+                    {
+                        "invoice_clave": CLAVE,
+                        "line_number": 1,
+                        "catalog_product_id": product + 1000,
+                    },
+                ),
+            ):
+                result = await session.call_tool(tool, {**arguments, "preview": True})
+                assert result.isError, (tool, arguments)
+
+    anyio.run(run)
+    assert changes(db) == []
+
+
+def test_preview_is_owner_scoped(db):
+    product = seed(db, owner="someone-else")
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool(
+                "pin_product_match",
+                {
+                    "invoice_clave": CLAVE,
+                    "line_number": 1,
+                    "catalog_product_id": product,
+                    "preview": True,
+                },
+            )
+            assert result.isError
+
+    anyio.run(run)

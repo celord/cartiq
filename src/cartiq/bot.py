@@ -31,6 +31,7 @@ HELP_MESSAGE = (
     "• Ignora la línea 2 de esa factura\n• Esa línea es Arroz Tío Pelón\n"
     "Los cambios se aplican solo cuando tocas ✅ Confirmar; 📌 marca un producto "
     "fijado y 🚫 una línea ignorada.\n"
+    "/revisar te propone limpiar líneas sin producto. "
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
 WRITE_PROMPT = (
@@ -39,7 +40,16 @@ WRITE_PROMPT = (
     "unignore_invoice_line; identifica la línea con clave y line_number de "
     "search_purchases o get_invoice. Estos cambios esperan a que el usuario toque "
     "✅ Confirmar; dile que confirme con el botón. list_changes, list_pinned y "
-    "list_ignored muestran el historial y los cambios activos."
+    "list_ignored muestran el historial y los cambios activos. Para limpiar datos usa "
+    "find_cleanup_candidates (líneas sin producto o dudosas, con candidatos de la "
+    "misma tienda) y propón un cambio por línea."
+)
+PREVIEW_ERROR_MESSAGE = "No pude preparar ese cambio; no se aplicó nada."
+REVIEW_PROMPT = (
+    "Revisa mis compras para limpiar datos: usa find_cleanup_candidates y muéstrame "
+    "las líneas sin producto o con producto dudoso, con el mejor candidato de cada "
+    "una. Para las que tengan un candidato claro propón fijarlo con "
+    "pin_product_match; para líneas que no son compras reales propón ignorarlas."
 )
 CONFIRM, CANCEL = "ok:", "no:"
 
@@ -182,13 +192,26 @@ class Bot:
         return token
 
     async def send_proposal(self, chat_id: int, tool: str, arguments: dict) -> None:
+        try:
+            # Dry run: validates and locks like the write but changes nothing.
+            result = await self.mcp.call_tool(tool, {**arguments, "preview": True})
+            preview = None if result.isError else json.loads(result.content[0].text)
+            preview = preview.get("preview") if isinstance(preview, dict) else None
+            if not isinstance(preview, str):
+                raise TypeError("preview failed")
+        except Exception as error:  # noqa: BLE001 - the user must get a reply
+            logger.error("Preview failed (%s)", type(error).__name__)
+            await self.telegram(
+                "sendMessage",
+                {"chat_id": chat_id, "text": PREVIEW_ERROR_MESSAGE},
+            )
+            return
         token = self.propose(chat_id, tool, arguments)
-        details = ", ".join(f"{key}={value}" for key, value in arguments.items())
         await self.telegram(
             "sendMessage",
             {
                 "chat_id": chat_id,
-                "text": f"¿Confirmas {tool}({details})?",
+                "text": f"¿Confirmas?\n{preview}",
                 "reply_markup": {
                     "inline_keyboard": [
                         [
@@ -435,14 +458,16 @@ class Bot:
                     answer = "Conversación nueva iniciada."
                 elif command == "/estado":
                     answer = self.status()
-                else:
+                elif command != "/revisar":
                     return
-                for chunk in split_html(telegram_html(answer)):
-                    await self.telegram(
-                        "sendMessage",
-                        {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"},
-                    )
-                return
+                if command != "/revisar":
+                    for chunk in split_html(telegram_html(answer)):
+                        await self.telegram(
+                            "sendMessage",
+                            {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"},
+                        )
+                    return
+                text = REVIEW_PROMPT
             await self.telegram(
                 "sendChatAction", {"chat_id": chat_id, "action": "typing"}
             )

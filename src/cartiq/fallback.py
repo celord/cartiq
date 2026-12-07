@@ -94,6 +94,34 @@ class LLMChooser:
         return product_id, confidence
 
 
+def nearest_candidates(
+    conn: psycopg.Connection,
+    store_id: str,
+    vector: list[float],
+    limit: int = CANDIDATES,
+) -> list[dict[str, Any]]:
+    """The *limit* embedded Catalog Products of one Store nearest to *vector*."""
+    return [
+        {
+            "id": cid,
+            "code": code,
+            "name": name,
+            "brand": brand,
+            "size": size,
+            "latest_price": None if price is None else str(price),
+            "similarity": similarity,
+        }
+        for cid, code, name, brand, size, price, similarity in conn.execute(
+            """SELECT id, code, name, brand, size, latest_price,
+                      1 - (embedding <=> %s::halfvec)
+               FROM catalog_product
+               WHERE store_id = %s AND embedding IS NOT NULL
+               ORDER BY embedding <=> %s::halfvec, id LIMIT %s""",
+            (str(vector), store_id, str(vector), limit),
+        ).fetchall()
+    ]
+
+
 def match_fallback(
     database_url: str,
     embedder: EmbeddingClient,
@@ -140,25 +168,7 @@ def match_fallback(
     for row, vector in zip(lines, vectors, strict=True):
         invoice_id, line_number, store_id, description = row[:4]
         with psycopg.connect(database_url) as conn:
-            candidates = [
-                {
-                    "id": cid,
-                    "code": code,
-                    "name": name,
-                    "brand": brand,
-                    "size": size,
-                    "latest_price": None if price is None else str(price),
-                    "similarity": similarity,
-                }
-                for cid, code, name, brand, size, price, similarity in conn.execute(
-                    """SELECT id, code, name, brand, size, latest_price,
-                              1 - (embedding <=> %s::halfvec)
-                       FROM catalog_product
-                       WHERE store_id = %s AND embedding IS NOT NULL
-                       ORDER BY embedding <=> %s::halfvec, id LIMIT %s""",
-                    (str(vector), store_id, str(vector), CANDIDATES),
-                ).fetchall()
-            ]
+            candidates = nearest_candidates(conn, store_id, vector)
             chosen = None
             if candidates and candidates[0]["similarity"] >= MIN_SIMILARITY:
                 siblings = [

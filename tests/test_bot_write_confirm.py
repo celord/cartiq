@@ -15,7 +15,7 @@ from cartiq.pipeline import ingest
 CLAVE = "00000000000000000000000000000000000000000000000001"
 
 
-def ignoring_llm(requests):
+def ignoring_llm(requests, line_number=2):
     """Calls ignore_invoice_line once, then answers with text."""
 
     def llm(request):
@@ -32,7 +32,7 @@ def ignoring_llm(requests):
                         "function": {
                             "name": "ignore_invoice_line",
                             "arguments": json.dumps(
-                                {"invoice_clave": CLAVE, "line_number": 2}
+                                {"invoice_clave": CLAVE, "line_number": line_number}
                             ),
                         },
                     }
@@ -164,3 +164,74 @@ def test_poll_requests_callback_queries(db):
 
     anyio.run(run)
     assert "callback_query" in calls[0]["allowed_updates"]
+
+
+def seed_invoice(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    ingest(db, FakeMailbox([Message("walmart", xml)]), owner="test-owner")
+
+
+def test_proposal_text_is_the_preview_and_stored_arguments_have_no_preview(db):
+    seed_invoice(db)
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, ignoring_llm([]), recording_telegram(calls), db)
+            await bot.handle_update(update("ignora la fruta"))
+
+    anyio.run(run)
+    [payload] = [p for m, p in calls if m == "sendMessage" and "reply_markup" in p]
+    assert payload["text"] == (
+        "¿Confirmas?\nLínea 2 «FRUTA FICTICIA»: contada en los totales → 🚫 ignorada"
+    )
+    assert "ignore_invoice_line(" not in payload["text"]
+    assert ignored(db) == 0
+    assert logged(db) == 0
+    with psycopg.connect(db) as conn:
+        [(arguments,)] = conn.execute("SELECT arguments FROM pending_write").fetchall()
+    assert arguments == {"invoice_clave": CLAVE, "line_number": 2}
+
+
+def test_preview_failure_sends_no_keyboard_and_stores_nothing(db):
+    seed_invoice(db)
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, ignoring_llm([], 99), recording_telegram(calls), db)
+            await bot.handle_update(update("ignora la línea 99"))
+
+    anyio.run(run)
+    sent = [p for m, p in calls if m == "sendMessage"]
+    assert not any("reply_markup" in p for p in sent)
+    assert "No pude preparar" in sent[-1]["text"]
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM pending_write").fetchone()[0] == 0
+
+
+def test_revisar_runs_the_cleanup_prompt_through_the_llm_loop(db):
+    seed_invoice(db)
+    requests = []
+    calls = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(
+                session, ignoring_llm(requests), recording_telegram(calls), db
+            )
+            await bot.handle_update(update("/revisar"))
+
+    anyio.run(run)
+    assert "find_cleanup_candidates" in requests[0]["messages"][-1]["content"]
+    assert "find_cleanup_candidates" in requests[0]["messages"][0]["content"]
+    assert any(
+        "find_cleanup_candidates" == t["function"]["name"] for t in requests[0]["tools"]
+    )
+    assert proposal(calls)  # a write proposed from /revisar gets its keyboard
+
+
+def test_help_lists_revisar():
+    from cartiq.bot import HELP_MESSAGE
+
+    assert "/revisar" in HELP_MESSAGE

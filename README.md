@@ -264,6 +264,29 @@ the same transaction. There is no generic SQL write path.
 - `list_changes(limit)` returns the latest change-log entries; `list_pinned`
   and `list_ignored` list the lines currently overridden.
 
+Every write tool also takes `preview: true`: it validates and locks like the
+write but writes nothing and logs nothing, and returns
+`{"preview": "Línea 2 «FRUTA FICTICIA»: (sin producto) → 📌 Arroz Tío Pelón", "changed": ...}`.
+The bot calls it first and shows that text on the ✅/❌ message; if the preview
+fails (for example the line is not found) it sends no buttons and says so.
+
+### Clean-up workflow: `find_cleanup_candidates` and `/revisar`
+
+`find_cleanup_candidates(limit=10, max 50)` is a read-only tool listing the
+owner's Invoice Lines worth fixing: unmatched lines first, then `method = 'llm'`
+lines, newest first. Pinned and ignored lines are excluded. Each line carries
+`invoice_clave`, `line_number`, `description`, `store`, `date`, `current_match`
+and up to 3 same-Store Catalog Product `candidates` (`id`, `name`, `brand`,
+`size`, `latest_price` as a decimal string) ranked by embedding similarity of
+the line description (same candidate query and `MIN_SIMILARITY` as the LLM
+fallback matcher). Without an embedding endpoint, or if embedding fails,
+`candidates` is empty and a `note` points to `search_purchases` /
+`semantic_search`.
+
+The `/revisar` Telegram command runs a fixed clean-up prompt through the normal
+tool loop: the model reads `find_cleanup_candidates` and proposes pins or
+ignores, each with its own ✅/❌ confirmation (no batch confirm).
+
 Pinned lines show 📌 and ignored lines 🚫 in front of their name in search
 results and `get_invoice`. Overrides live in `line_override`, keyed by clave and
 line number, so they survive re-ingesting an Invoice. `change_log` rejects
