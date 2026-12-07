@@ -17,6 +17,7 @@ from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
+from cartiq.embeddings import EmbeddingClient, EmbeddingError
 from cartiq.sql_security import validate_select
 from cartiq.timezone import COSTA_RICA
 
@@ -54,7 +55,13 @@ def with_from_alias(function):
     return wrapper
 
 
-def create_app(database_url: str, *, owner: str, bearer_token: str):
+def create_app(
+    database_url: str,
+    *,
+    owner: str,
+    bearer_token: str,
+    embedder: EmbeddingClient | None = None,
+):
     if not owner.strip() or not bearer_token.strip():
         raise ValueError("owner and bearer token must not be empty")
 
@@ -143,6 +150,73 @@ def create_app(database_url: str, *, owner: str, bearer_token: str):
     server.add_tool(
         with_from_alias(search_purchases),
         name="search_purchases",
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    )
+
+    def semantic_search(
+        query: str,
+        from_: Annotated[date | None, Field(alias="from")] = None,
+        to: date | None = None,
+        store: str | None = None,
+    ) -> dict:
+        """Find purchases by meaning (e.g. "lácteos") when keywords miss.
+
+        Only purchases matched to an embedded Catalog Product are ranked;
+        use search_purchases for keyword search over every Invoice Line.
+        """
+        if not query.strip():
+            raise ValueError("query must not be empty")
+        if embedder is None:
+            raise ValueError(
+                "semantic search is not configured; use search_purchases instead"
+            )
+        try:
+            [vector] = embedder.embed([query.strip()])
+        except EmbeddingError as error:
+            raise ValueError(
+                f"semantic search unavailable ({error}); use search_purchases"
+            ) from error
+        with read_only_connection() as conn:
+            rows = conn.execute(
+                sql.SQL("""SELECT {local_date}, s.name, p.name, l.quantity,
+                          l.unit_price, l.line_total, i.currency, i.clave,
+                          p.embedding <=> %s::halfvec AS distance
+                   FROM invoice_line l
+                   JOIN invoice i ON i.id = l.invoice_id
+                   JOIN store s ON s.id = i.store_id
+                   JOIN product_match m USING (invoice_id, line_number)
+                   JOIN catalog_product p ON p.id = m.catalog_product_id
+                   WHERE i.owner = %s AND p.embedding IS NOT NULL
+                     AND (%s::date IS NULL OR {local_date} >= %s::date)
+                     AND (%s::date IS NULL OR {local_date} <= %s::date)
+                     AND (%s::text IS NULL OR strpos(lower(unaccent(s.name)), lower(unaccent(%s::text))) > 0)
+                   ORDER BY distance, i.issued_at DESC, i.id DESC, l.line_number
+                   LIMIT 51""").format(local_date=LOCAL_DATE),
+                (str(vector), owner, from_, from_, to, to, store, store),
+            ).fetchall()
+        return {
+            "purchases": [
+                {
+                    "date": str(day),
+                    "store": store_name,
+                    "name": name,
+                    "quantity": str(quantity),
+                    "unit_price": str(unit_price),
+                    "amount_paid": str(amount_paid),
+                    "currency": currency,
+                    "clave": clave,
+                    "distance": f"{Decimal(f'{distance:.4f}').normalize():f}",
+                }
+                for day, store_name, name, quantity, unit_price, amount_paid, currency, clave, distance in rows[
+                    :50
+                ]
+            ],
+            "has_more": len(rows) > 50,
+        }
+
+    server.add_tool(
+        with_from_alias(semantic_search),
+        name="semantic_search",
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
 

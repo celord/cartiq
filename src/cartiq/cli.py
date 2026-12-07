@@ -172,13 +172,20 @@ def main() -> None:
     if args.command == "mcp":
         import uvicorn
 
+        from cartiq.embeddings import embedding_client
         from cartiq.mcp import create_app
 
         try:
             settings = load_mcp_config(config_dir(args.config_dir))
             token = settings.bearer_token_file.read_text(encoding="utf-8").strip()
+            embedder = embedding_client(
+                settings.embeddings, "the MCP semantic_search tool is disabled"
+            )
             app = create_app(
-                args.database_url, owner=settings.owner, bearer_token=token
+                args.database_url,
+                owner=settings.owner,
+                bearer_token=token,
+                embedder=embedder,
             )
         except (OSError, ValueError) as error:
             parser.error(str(error))

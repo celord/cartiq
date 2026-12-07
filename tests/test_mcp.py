@@ -4,6 +4,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import ClassVar
 
 import anyio
 import httpx
@@ -14,6 +15,7 @@ from test_matching import FakeWalmartCatalog
 
 from cartiq.cabys import load_cabys
 from cartiq.catalog import CatalogProduct, walmart_ean13
+from cartiq.embeddings import DIMENSIONS, embed_catalog_products
 from cartiq.http import FakeHttpSource, HttpResponse
 from cartiq.mailbox import FakeMailbox, Message
 from cartiq.mcp import create_app
@@ -21,8 +23,10 @@ from cartiq.pipeline import ingest, match_products
 
 
 @asynccontextmanager
-async def client(db, token="test-secret"):
-    app = create_app(db, owner="test-owner", bearer_token="test-secret")
+async def client(db, token="test-secret", embedder=None):
+    app = create_app(
+        db, owner="test-owner", bearer_token="test-secret", embedder=embedder
+    )
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -584,5 +588,103 @@ def test_search_purchases_returns_exact_purchase_from_matched_product(db):
                 ],
                 "has_more": False,
             }
+
+    anyio.run(run)
+
+
+class ConceptEmbeddings:
+    """Embeds texts onto concept axes, so related words share a vector."""
+
+    CONCEPTS: ClassVar[dict[str, int]] = {
+        "lácteos": 1,
+        "leche": 1,
+        "cereal": 2,
+        "arroz": 2,
+    }
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        vectors = []
+        for text in texts:
+            vector = [0.0] * DIMENSIONS
+            axes = [a for w, a in self.CONCEPTS.items() if w in text.lower()]
+            vector[axes[0] if axes else 0] = 1.0
+            vectors.append(vector)
+        return vectors
+
+
+def semantic_fixture(db):
+    xml = (Path(__file__).parent / "fixtures/walmart-factura.xml").read_bytes()
+    clave = b"00000000000000000000000000000000000000000000000001"
+    ingest(db, FakeMailbox([Message("mine", xml)]), owner="test-owner")
+    other = xml.replace(clave, f"{99:050d}".encode())
+    ingest(db, FakeMailbox([Message("other", other)]), owner="other-owner")
+    catalog = FakeWalmartCatalog()
+    catalog.products[walmart_ean13("0123456789012")] = CatalogProduct(
+        name="Leche entera"
+    )
+    match_products(db, {"vtex": catalog})
+    embedder = ConceptEmbeddings()
+    embed_catalog_products(db, embedder)
+    return embedder
+
+
+def test_semantic_search_finds_purchase_without_lexical_overlap(db):
+    embedder = semantic_fixture(db)
+
+    async def run():
+        async with client(db, embedder=embedder) as session:
+            lexical = await session.call_tool("search_purchases", {"query": "lácteos"})
+            assert json.loads(lexical.content[0].text)["purchases"] == []
+            result = await session.call_tool("semantic_search", {"query": "lácteos"})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["has_more"] is False
+            assert data["purchases"][0] == {
+                "date": "2025-11-16",
+                "store": "Walmart Costa Rica",
+                "name": "Leche entera",
+                "quantity": "2",
+                "unit_price": "100.12345",
+                "amount_paid": "226.27900",
+                "currency": "CRC",
+                "clave": "00000000000000000000000000000000000000000000000001",
+                "distance": "0",
+            }
+            assert embedder.calls[-1] == ["lácteos"]
+
+    anyio.run(run)
+
+
+def test_semantic_search_is_owner_scoped_and_read_only(db):
+    embedder = semantic_fixture(db)
+
+    async def run():
+        async with client(db, embedder=embedder) as session:
+            tools = await session.list_tools()
+            tool = next(t for t in tools.tools if t.name == "semantic_search")
+            assert tool.annotations.readOnlyHint is True
+            assert {"query", "from", "to", "store"} <= set(
+                tool.inputSchema["properties"]
+            )
+            result = await session.call_tool("semantic_search", {"query": "leche"})
+            purchases = json.loads(result.content[0].text)["purchases"]
+            assert purchases
+            assert f"{99:050d}" not in {p["clave"] for p in purchases}
+
+    anyio.run(run)
+
+
+def test_semantic_search_without_embedder_reports_unavailable(db):
+    semantic_fixture(db)
+
+    async def run():
+        async with client(db) as session:
+            result = await session.call_tool("semantic_search", {"query": "leche"})
+            assert result.isError
+            assert "search_purchases" in result.content[0].text
 
     anyio.run(run)

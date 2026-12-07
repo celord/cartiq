@@ -1,7 +1,7 @@
 import pytest
 
 from cartiq.cabys import DEFAULT_SOURCE_URL
-from cartiq.config import config_dir, load_config
+from cartiq.config import config_dir, load_config, load_mcp_config
 
 CONFIG_TOML = """\
 owner = "dueno"
@@ -118,3 +118,13 @@ def test_config_dir_precedence(tmp_path, monkeypatch):
 
     monkeypatch.setenv("CARTIQ_CONFIG_DIR", str(tmp_path / "from-env"))
     assert config_dir() == tmp_path / "from-env"
+
+
+def test_mcp_config_reads_the_llm_key_file_for_semantic_search(tmp_path):
+    (tmp_path / "config.toml").write_text(
+        'owner = "me"\n[mcp]\nbearer_token_file = "mcp-token"\n'
+        '[llm]\nkey_file = "secrets/openrouter.key"\n'
+    )
+    settings = load_mcp_config(tmp_path)
+    assert settings.embeddings.key_file == tmp_path / "secrets/openrouter.key"
+    assert settings.embeddings.model == "qwen/qwen3-embedding-8b"
