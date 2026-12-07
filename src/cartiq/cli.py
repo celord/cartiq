@@ -18,6 +18,7 @@ from cartiq.embeddings import (
     embed_catalog_products,
 )
 from cartiq.gmail import GmailMailbox, build_gmail_service
+from cartiq.grouping import group_catalog_products
 from cartiq.http import UrllibHttpSource
 from cartiq.mailbox import FakeMailbox, Message
 from cartiq.migrations import migrate
@@ -96,6 +97,14 @@ def main() -> None:
         required="DATABASE_URL" not in os.environ,
     )
     embed.add_argument("--config-dir", help=CONFIG_DIR_HELP)
+    group = commands.add_parser(
+        "group", help="group Catalog Products across Stores into Canonical Products"
+    )
+    group.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL"),
+        required="DATABASE_URL" not in os.environ,
+    )
     load = commands.add_parser("load-cabys", help="download and load the CABYS catalog")
     load.add_argument(
         "--database-url",
@@ -234,6 +243,9 @@ def main() -> None:
         except EmbeddingError as error:
             raise SystemExit(f"embed failed: {error}") from error
         print(f"Embedded {count} Catalog Products.")
+    elif args.command == "group":
+        count = group_catalog_products(args.database_url)
+        print(f"Grouped {count} Catalog Products into Canonical Products.")
     elif args.command == "load-cabys":
         source_url = resolve_source_url(args, parser)
         try:

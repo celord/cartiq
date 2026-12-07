@@ -120,7 +120,10 @@ inside that mount. Without a `[gmail]` section, matching and CABYS checks still
 run, but ingestion is disabled. After each match pass the worker embeds new
 Catalog Products (see [Semantic search storage](#semantic-search-storage)); an
 embedding outage is logged and retried on the next pass. Without the `[llm]`
-key file the worker logs a warning and does not embed.
+key file the worker logs a warning and does not embed. After embedding, it
+groups Catalog Products across Stores into Canonical Products (see
+[Cross-store grouping](#cross-store-grouping)); a grouping failure is logged
+and retried on the next pass.
 
 ## MCP search service
 
@@ -152,7 +155,10 @@ does not run migrations and its queries use read-only transactions.
 and `to` dates (`YYYY-MM-DD`, Costa Rica local time), and a case-insensitive
 Store name substring. An omitted or empty query lists purchases. Results have
 at most 50 lines, with `has_more`, and preserve exact monetary values as
-strings alongside each Invoice's currency.
+strings alongside each Invoice's currency. Each line carries `product_group`:
+the same key for the same item bought at different Stores (a Canonical
+Product, `c<id>`), the matched Catalog Product (`p<id>`) when ungrouped, or
+`null` for an unmatched line.
 
 `semantic_search` finds purchases by meaning when keywords miss (for example,
 `lácteos` finds a matched "Leche entera"). It takes a required `query` and the
@@ -166,9 +172,13 @@ lines with `has_more`. The service reads the `[llm]` `key_file` (and optional
 file it logs a warning and `semantic_search` returns an error pointing to
 `search_purchases`. Each call sends the query text to the embedding endpoint.
 
-`spending_summary` groups by `category`, `store`, or `month` and accepts the
-same optional date and Spanish keyword filters. `price_history` searches by a
-required Spanish keyword and optional Store. `get_invoice` returns the Invoice,
+`spending_summary` groups by `category`, `store`, `month`, or `product` and
+accepts the same optional date and Spanish keyword filters. `product` counts
+the same item across Stores once, named after its Canonical Product's earliest
+Catalog Product (unmatched lines group by their description). `price_history`
+searches by a required Spanish keyword and optional Store; when a hit is
+matched, it also returns the owner's purchases of the same Canonical Product
+at other Stores, so Walmart and PriceSmart prices for one item appear together. `get_invoice` returns the Invoice,
 its Gmail link and all of its lines. Each includes a `has_more` flag where
 applicable. `run_sql` accepts one SELECT and returns at most 50 rows; decimals
 are strings and bytea values are base64. It runs in a read-only transaction
@@ -304,3 +314,28 @@ Set `embedding_model` under `[llm]` to change the model (default
 dimensions). It embeds "name brand size" in batches of 64, committing each
 batch, and only fills empty embeddings, so it is safe to re-run: a failed
 call stops the command with an error and leaves stored embeddings unchanged.
+
+## Cross-store grouping
+
+Migration `028_canonical_product.sql` adds `canonical_product` and, on
+`catalog_product`, a nullable `canonical_product_id` and a `grouped_at`
+attempt marker. Canonical Products hold only catalog data, so they have no
+owner; MCP tools still start every query from the owner's Invoices.
+
+Two embedded Catalog Products join one Canonical Product only when all hold:
+they come from different Stores; they share the same full 13-digit CABYS code
+(a product's CABYS is the most frequent code among its matched Invoice Lines,
+so products with none are never grouped); embedding cosine similarity is at
+least 0.92 (0.95 when brand or size is missing on either side); brands are
+equal ignoring case, accents and spaces when both are known; sizes are equal
+within 2% after converting to g, ml or a unit count when both parse (1 L and
+2 L milk stay apart); and each is the other's most similar qualifying product
+in its Store. A Canonical Product never holds two products from one Store,
+groups never merge, and assignments are sticky. Run the pass by hand with:
+
+```sh
+uv run cartiq group --database-url postgresql://cartiq:cartiq@localhost:5432/cartiq
+```
+
+It is idempotent: products are considered once they have a CABYS code, so a
+re-run only groups new products.

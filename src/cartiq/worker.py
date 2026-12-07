@@ -10,7 +10,8 @@ Schedule (decisions #11):
   cached Catalog Products; lines whose last attempt is a week old are due for
   retry in the same pass. Then Catalog Products without an embedding are
   embedded (issue #29); an embedding outage is logged and never fails the
-  match, and the next pass resumes.
+  match, and the next pass resumes. Then embedded Catalog Products are
+  grouped into Canonical Products across Stores (issue #33), also non-fatal.
 - ``retry-unmatched`` weekly (Mondays 06:00 UTC, midnight in Costa Rica):
   the explicit weekly retry pass over unmatched lines.
 - ``check-cabys`` monthly (day 1, 06:00 UTC): detect an in-place revision of
@@ -43,6 +44,7 @@ from cartiq.embeddings import (
     embedding_client,
 )
 from cartiq.gmail import GmailMailbox, build_gmail_service
+from cartiq.grouping import group_catalog_products
 from cartiq.http import HttpSource, UrllibHttpSource
 from cartiq.mailbox import Mailbox
 from cartiq.pipeline import ingest, match_products
@@ -129,6 +131,10 @@ class Worker:
         else:
             if count:
                 logger.info("Embedded %s Catalog Products", count)
+        try:
+            group_catalog_products(self.database_url, now=self.now())
+        except Exception:
+            logger.exception("Grouping Catalog Products failed; retried next pass")
 
     def run_cabys_check(self) -> None:
         result = check_cabys(

@@ -23,10 +23,8 @@ from cartiq.pipeline import ingest, match_products
 
 
 @asynccontextmanager
-async def client(db, token="test-secret", embedder=None):
-    app = create_app(
-        db, owner="test-owner", bearer_token="test-secret", embedder=embedder
-    )
+async def client(db, token="test-secret", embedder=None, owner="test-owner"):
+    app = create_app(db, owner=owner, bearer_token="test-secret", embedder=embedder)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -584,6 +582,7 @@ def test_search_purchases_returns_exact_purchase_from_matched_product(db):
                         "amount_paid": "226.27900",
                         "currency": "CRC",
                         "clave": "00000000000000000000000000000000000000000000000001",
+                        "product_group": "p1",
                     }
                 ],
                 "has_more": False,
