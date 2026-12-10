@@ -8,6 +8,12 @@
 
 **Ignored** — An Invoice Line the user excluded in the Chat from spending totals and matching; it stays searchable and survives re-ingestion until unignored.
 
+**Nota de Crédito** — A Hacienda electronic credit note (*Nota de Crédito Electrónica*) a Store issues for a refund or return; it references the Invoice(s) it adjusts and reduces spending through Credit allocation. It is never a purchase.
+
+**Credit allocation** — Assigning a Nota de Crédito's lines to the Invoice Lines they credit (same CABYS plus commercial code or item number, ties filled in line order), capped at each line's total and the Invoice's total; recomputed on every ingest.
+
+**Unallocated credit** — The part of a Nota de Crédito that matches no Invoice Line; it reduces the Invoice's total, Store and month, and shows as "Crédito sin asignar" by category or product.
+
 **Store** — A retailer that issues Invoices (v1: Walmart Costa Rica, PriceSmart Costa Rica).
 
 **Catalog Product** — A product as the Store's own website describes it, with a readable name.

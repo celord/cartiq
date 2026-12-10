@@ -244,21 +244,6 @@ def test_line_without_codigo_comercial_uses_the_item_number(db):
     assert mailbox.labels["message-1"] == {"cartiq/processed"}
 
 
-def test_nota_de_credito_is_skipped_not_an_error(db):
-    mailbox = FakeMailbox(
-        [Message("message-1", fixture("pricesmart-nota-credito.xml"))]
-    )
-
-    ingest(db, mailbox, owner="test-owner")
-
-    with psycopg.connect(db) as conn:
-        assert conn.execute("SELECT count(*) FROM invoice").fetchone() == (0,)
-        assert conn.execute(
-            "SELECT processed_count, error_count FROM ingestion_run"
-        ).fetchall() == [(0, 0)]
-    assert mailbox.labels["message-1"] == {"cartiq/processed"}
-
-
 def test_unknown_issuer_is_stored_without_catalog_adapter(db):
     mailbox = FakeMailbox([Message("message-1", fixture("unknown-issuer-factura.xml"))])
 

@@ -7,9 +7,15 @@ from pydantic import BaseModel
 
 from cartiq.timezone import COSTA_RICA
 
-DOCUMENT_TYPES = {"FacturaElectronica": "Factura", "TiqueteElectronico": "Tiquete"}
-# Hacienda documents that record no purchase; Notas de Crédito wait for Phase 3.
-IGNORED_DOCUMENTS = {"MensajeHacienda", "NotaCreditoElectronica"}
+# A Nota de Crédito is stored like an Invoice under this document type (ADR-0003).
+CREDIT_NOTE = "NotaCreditoElectronica"
+DOCUMENT_TYPES = {
+    "FacturaElectronica": "Factura",
+    "TiqueteElectronico": "Tiquete",
+    CREDIT_NOTE: CREDIT_NOTE,
+}
+# Hacienda documents that record no purchase.
+IGNORED_DOCUMENTS = {"MensajeHacienda"}
 # PriceSmart's item number, its Bloomreach pid, is CodigoComercial Tipo 01.
 ITEM_NUMBER_CODE_TYPE = "01"
 
@@ -28,6 +34,16 @@ class Line(BaseModel):
     total: Decimal
 
 
+class Reference(BaseModel):
+    """A Nota de Crédito's InformacionReferencia; only number links (ADR-0003)."""
+
+    number: str
+    document_type: str | None
+    issued_at: str | None
+    code: str | None
+    reason: str | None
+
+
 class Invoice(BaseModel):
     clave: str
     document_type: str
@@ -38,11 +54,12 @@ class Invoice(BaseModel):
     currency: str
     total: Decimal
     lines: list[Line]
+    references: list[Reference] = []
 
 
 @dataclass(frozen=True)
 class NotAnInvoice:
-    """A Hacienda document that records no purchase (MensajeHacienda, Nota de Crédito)."""
+    """A Hacienda document that records no purchase (MensajeHacienda)."""
 
     root: str
 
@@ -114,6 +131,21 @@ def parse_invoice(xml: bytes) -> Invoice | NotAnInvoice:
                 total=text(line, "MontoTotalLinea"),
             )
         )
+    # v4.3 names the children TipoDoc/FechaEmision, v4.4 TipoDocIR/FechaEmisionIR;
+    # the codes are open enums, kept as text and never validated.
+    references = [
+        Reference(
+            number=text(reference, "Numero").strip(),
+            document_type=reference.findtext(f"{namespace}TipoDocIR")
+            or reference.findtext(f"{namespace}TipoDoc"),
+            issued_at=reference.findtext(f"{namespace}FechaEmisionIR")
+            or reference.findtext(f"{namespace}FechaEmision"),
+            code=reference.findtext(f"{namespace}Codigo"),
+            reason=reference.findtext(f"{namespace}Razon"),
+        )
+        for reference in root.findall(f"{namespace}InformacionReferencia")
+        if (reference.findtext(f"{namespace}Numero") or "").strip()
+    ]
     return Invoice(
         clave=text(root, "Clave"),
         document_type=DOCUMENT_TYPES[name],
@@ -128,4 +160,5 @@ def parse_invoice(xml: bytes) -> Invoice | NotAnInvoice:
         or "CRC",
         total=text(root, "ResumenFactura/TotalComprobante"),
         lines=lines,
+        references=references,
     )

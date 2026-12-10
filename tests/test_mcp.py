@@ -585,6 +585,7 @@ def test_search_purchases_returns_exact_purchase_from_matched_product(db):
                         "product_group": "p1",
                         "line_number": 1,
                         "catalog_product_id": 1,
+                        "amount_credited": "0",
                     }
                 ],
                 "has_more": False,
@@ -656,6 +657,7 @@ def test_semantic_search_finds_purchase_without_lexical_overlap(db):
                 "distance": "0",
                 "line_number": 1,
                 "catalog_product_id": 1,
+                "amount_credited": "0",
             }
             assert embedder.calls[-1] == ["lácteos"]
 

@@ -15,6 +15,7 @@ from typing import Any, Protocol
 import httpx
 import psycopg
 
+from cartiq.credits import NOT_CREDIT_NOTE
 from cartiq.embeddings import EmbeddingClient
 from cartiq.pipeline import NOT_IGNORED
 
@@ -146,7 +147,7 @@ def match_fallback(
                       l.cabys_code, l.quantity, l.unit, l.unit_price
                FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                LEFT JOIN product_match m USING (invoice_id, line_number)
-               WHERE i.owner = %s AND m.invoice_id IS NULL AND {NOT_IGNORED}
+               WHERE i.owner = %s AND m.invoice_id IS NULL AND {NOT_IGNORED} AND {NOT_CREDIT_NOTE}
                  AND l.match_attempted_at IS NOT NULL
                  AND (l.fallback_attempted_at IS NULL
                       OR l.fallback_attempted_at <= %s)

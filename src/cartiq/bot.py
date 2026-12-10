@@ -19,6 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from psycopg.types.json import Json
 
 from cartiq.config import BotSettings
+from cartiq.credits import NOT_CREDIT_NOTE
 from cartiq.timezone import COSTA_RICA
 
 TOOL_MARKUP = re.compile(r"<tool_call>|<function=")
@@ -417,13 +418,22 @@ class Bot:
                 "SELECT started_at, finished_at, processed_count, error_count FROM ingestion_run ORDER BY started_at DESC, id DESC LIMIT 1"
             ).fetchone()
             invoices = conn.execute(
-                "SELECT count(*) FROM invoice WHERE owner = %s", (self.owner,)
+                f"SELECT count(*) FROM invoice i WHERE owner = %s AND {NOT_CREDIT_NOTE}",
+                (self.owner,),
             ).fetchone()[0]
+            unlinked, excess = conn.execute(
+                """SELECT count(*) FILTER (WHERE n.held_reason IS NOT NULL),
+                          count(*) FILTER (WHERE n.excess > 0)
+                   FROM credit_note n JOIN invoice i ON i.clave = n.clave
+                   WHERE i.owner = %s""",
+                (self.owner,),
+            ).fetchone()
             unmatched = conn.execute(
-                """SELECT count(*) FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
+                f"""SELECT count(*) FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                    JOIN store s ON s.id = i.store_id
                    LEFT JOIN product_match m ON m.invoice_id = l.invoice_id AND m.line_number = l.line_number
-                   WHERE i.owner = %s AND s.catalog_adapter IS NOT NULL AND m.invoice_id IS NULL""",
+                   WHERE i.owner = %s AND s.catalog_adapter IS NOT NULL AND m.invoice_id IS NULL
+                     AND {NOT_CREDIT_NOTE}""",
                 (self.owner,),
             ).fetchone()[0]
             health = conn.execute(
@@ -441,7 +451,11 @@ class Bot:
                 "correcto" if health[0] else f"problema: {health[1] or 'desconocido'}"
             )
         )
-        return f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
+        return (
+            f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
+            f"\nNotas de crédito sin vincular: {unlinked}"
+            f"\nCréditos en exceso: {excess}"
+        )
 
     async def handle_update(self, update: dict) -> None:
         if "callback_query" in update:

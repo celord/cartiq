@@ -6,6 +6,7 @@ import psycopg
 from psycopg.types.json import Json
 
 from cartiq.catalog import StoreCatalog
+from cartiq.credits import NOT_CREDIT_NOTE, recompute
 from cartiq.mailbox import Mailbox
 from cartiq.parser import NotAnInvoice, parse_invoice
 
@@ -34,7 +35,7 @@ def match_products(
                FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                JOIN store s ON s.id = i.store_id
                LEFT JOIN product_match m USING (invoice_id, line_number)
-               WHERE m.invoice_id IS NULL AND {NOT_IGNORED}
+               WHERE m.invoice_id IS NULL AND {NOT_IGNORED} AND {NOT_CREDIT_NOTE}
                  AND (l.match_attempted_at IS NULL OR l.match_attempted_at <= %s)
                ORDER BY l.invoice_id, l.line_number""",
             (now - timedelta(days=7),),
@@ -200,9 +201,31 @@ def ingest(database_url: str, mailbox: Mailbox, *, owner: str) -> None:
                      AND o.pinned_catalog_product_id IS NOT NULL""",
                 (invoice_id, invoice.clave),
             )
+            conn.execute(
+                "DELETE FROM credit_reference WHERE credit_clave = %s",
+                (invoice.clave,),
+            )
+            for position, reference in enumerate(invoice.references, 1):
+                conn.execute(
+                    """INSERT INTO credit_reference (credit_clave, position, numero,
+                       document_type, issued_at, code, reason)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        invoice.clave,
+                        position,
+                        reference.number,
+                        reference.document_type,
+                        reference.issued_at,
+                        reference.code,
+                        reference.reason,
+                    ),
+                )
         mailbox.add_label(message.id, "cartiq/processed")
         count += 1
     with psycopg.connect(database_url) as conn:
+        # Every run: links credit notes whose invoice arrived, and keeps
+        # allocations right after either document is re-ingested (ADR-0003).
+        recompute(conn, owner)
         conn.execute(
             """INSERT INTO ingestion_run (started_at, finished_at, processed_count,
                error_count, errors) VALUES (%s, %s, %s, %s, %s)""",

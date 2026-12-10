@@ -243,6 +243,39 @@ an administrator must grant that user `cartiq_sql_reader` as well. Never grant
 the reader role access to additional sensitive tables, membership in other roles,
 or login/superuser/BYPASSRLS privileges.
 
+### Notas de Crédito
+
+Decided in `docs/adr/0003-nota-de-credito.md`. Ingestion stores a
+`NotaCreditoElectronica` (v4.3 or v4.4) as an `invoice` row with that
+`document_type` and its own lines, plus its `InformacionReferencia` entries in
+`credit_reference`. Every ingest run then recomputes **Credit allocation** for
+the owner: a reference links on `Numero` alone (the invoice's Clave, then its
+consecutivo; `TipoDoc`/`Codigo`/`Razon` are display-only), and each credit-note
+line credits the lines of the linked invoice with the same CABYS plus the same
+commercial code or description item number, filling ties in line order up to
+each `line_total`. A remainder is an **Unallocated credit** on the invoice;
+credits never exceed the invoice total across all credit notes, and the excess
+is held. Allocations live in `line_credit` (keyed by Clave and line number, so
+re-ingesting either document keeps them). A credit note whose invoice is not
+ingested yet, or whose currency differs, is held unlinked (`credit_note`) and
+retried on every ingest; `/estado` counts unlinked and excess credit notes.
+
+Effect on the tools: credit-note lines are never purchases and never matched.
+`spending_summary` nets credits; Unallocated credits come off the invoice's
+Store and month and appear as `Crédito sin asignar` when grouping by category
+or product (not when a keyword filter is given). `search_purchases` and
+`semantic_search` mark credited lines with ↩️ and add `amount_credited`;
+fully credited lines drop out of `price_history` and `compare_prices`.
+`get_invoice` adds `amount_credited` per line, `credits` (credit-note Clave,
+amount, reason) and `net_total`; a credit note shows its `references`. A credit
+on an Ignored line subtracts nothing while the line is ignored and counts again
+when it is unignored.
+
+`run_sql` sums are **gross**: the reader role does not see credit-note rows in
+`invoice`/`invoice_line`, but it can read `line_credit` (credits on its own
+invoices; `invoice_line IS NULL` marks an Unallocated credit), so subtract
+those amounts to get net spending.
+
 ### Write tools: pin a Product Match, ignore an Invoice Line
 
 Decided in `docs/adr/0001-chat-write-tools.md`. Each write tool identifies an
@@ -328,7 +361,8 @@ and can be configured for a different endpoint. Compose overrides it with
 
 The bot remembers the last 10 messages per chat for up to 24 hours. Use
 `/start` for examples, `/nuevo` to clear the conversation and `/estado` to
-check ingestion, unmatched lines and CABYS health. If the model fails or
+check ingestion, unmatched lines, CABYS health, unlinked Notas de Crédito and
+credit notes with excess credit. If the model fails or
 returns an empty response, the bot retries once and then uses `fallback_model`.
 
 Corrections such as "ignore that line" or "that line is Arroz Tío Pelón" are

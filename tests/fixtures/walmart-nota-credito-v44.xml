@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NotaCreditoElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.4/notaCreditoElectronica">
+  <Clave>00000000000000000000000000000000000000000000000012</Clave>
+  <ProveedorSistemas>000000000</ProveedorSistemas>
+  <NumeroConsecutivo>00100001030000000012</NumeroConsecutivo>
+  <FechaEmision>2025-11-18T09:00:00-06:00</FechaEmision>
+  <Emisor><Nombre>Walmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3102007223</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion><CorreoElectronico>consumidor@example.invalid</CorreoElectronico></Receptor>
+  <CondicionVenta>01</CondicionVenta>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><CodigoCABYS>9876543210987</CodigoCABYS><CodigoComercial><Tipo>03</Tipo><Codigo>0987654321098</Codigo></CodigoComercial><Cantidad>1.5</Cantidad><UnidadMedida>kg</UnidadMedida><Detalle>FRUTA FICTICIA</Detalle><PrecioUnitario>200.20</PrecioUnitario><MontoTotal>300.30</MontoTotal><SubTotal>300.30</SubTotal><Impuesto><Codigo>01</Codigo><CodigoTarifaIVA>02</CodigoTarifaIVA><Tarifa>1</Tarifa><Monto>3.003</Monto></Impuesto><MontoTotalLinea>303.303</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1</TipoCambio></CodigoTipoMoneda><TotalVenta>300.30</TotalVenta><TotalVentaNeta>300.30</TotalVentaNeta><TotalImpuesto>3.003</TotalImpuesto><TotalComprobante>303.303</TotalComprobante></ResumenFactura>
+  <InformacionReferencia>
+    <TipoDocIR>01</TipoDocIR>
+    <Numero>00100001010000000001</Numero>
+    <FechaEmisionIR>2025-11-16T10:15:30-06:00</FechaEmisionIR>
+    <Codigo>06</Codigo>
+    <Razon>Fruta ficticia en mal estado</Razon>
+  </InformacionReferencia>
+</NotaCreditoElectronica>

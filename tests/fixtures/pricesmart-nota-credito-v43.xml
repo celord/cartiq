@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NotaCreditoElectronica xmlns="https://cdn.comprobanteselectronicos.go.cr/xml-schemas/v4.3/notaCreditoElectronica">
+  <Clave>00000000000000000000000000000000000000000000000011</Clave>
+  <CodigoActividad>000000</CodigoActividad>
+  <NumeroConsecutivo>00100001030000000011</NumeroConsecutivo>
+  <FechaEmision>2025-11-25T12:00:00-06:00</FechaEmision>
+  <Emisor><Nombre>PriceSmart Costa Rica</Nombre><Identificacion><Tipo>02</Tipo><Numero>3101231707</Numero></Identificacion></Emisor>
+  <Receptor><Nombre>Consumidor Ficticio</Nombre><Identificacion><Tipo>01</Tipo><Numero>000000000</Numero></Identificacion><CorreoElectronico>consumidor@example.invalid</CorreoElectronico></Receptor>
+  <CondicionVenta>01</CondicionVenta>
+  <MedioPago>01</MedioPago>
+  <DetalleServicio>
+    <LineaDetalle><NumeroLinea>1</NumeroLinea><Codigo>1234567890123</Codigo><CodigoComercial><Tipo>01</Tipo><Codigo>123456</Codigo></CodigoComercial><Cantidad>1.000</Cantidad><UnidadMedida>Unid</UnidadMedida><UnidadMedidaComercial>123456</UnidadMedidaComercial><Detalle>123456 ARROZ JAZMIN FICTICIO</Detalle><PrecioUnitario>4500.00000</PrecioUnitario><MontoTotal>4500.00000</MontoTotal><SubTotal>4500.00000</SubTotal><Impuesto><Codigo>01</Codigo><CodigoTarifa>02</CodigoTarifa><Tarifa>1.00</Tarifa><Monto>45.00000</Monto></Impuesto><MontoTotalLinea>4545.00000</MontoTotalLinea></LineaDetalle>
+  </DetalleServicio>
+  <ResumenFactura><CodigoTipoMoneda><CodigoMoneda>CRC</CodigoMoneda><TipoCambio>1.00000</TipoCambio></CodigoTipoMoneda><TotalVenta>4500.00000</TotalVenta><TotalVentaNeta>4500.00000</TotalVentaNeta><TotalImpuesto>45.00000</TotalImpuesto><TotalComprobante>4545.00000</TotalComprobante></ResumenFactura>
+  <InformacionReferencia>
+    <TipoDoc>01</TipoDoc>
+    <Numero>00000000000000000000000000000000000000000000000003</Numero>
+    <FechaEmision>2025-11-20T00:00:00</FechaEmision>
+    <Codigo>01</Codigo>
+    <Razon>Devolución ficticia de un arroz</Razon>
+  </InformacionReferencia>
+</NotaCreditoElectronica>
