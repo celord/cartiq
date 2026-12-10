@@ -258,12 +258,7 @@ def test_run_sql_hides_credit_notes_but_reads_line_credit(db):
     assert rows == [{"invoices": 1, "lines": 2, "credited": "4545.00000"}]
 
 
-def test_status_lists_unlinked_and_excess_credit_notes(db):
-    over = WM_NOTE_XML.replace(b"303.303", b"999.000").replace(
-        b"00000000000000000000000000000000000000000000000012",
-        b"00000000000000000000000000000000000000000000000013",
-    )
-    run(db, PS_NOTE_XML, WM_INVOICE_XML, WM_NOTE_XML, over)
+def status(db):
     calls = []
 
     async def go():
@@ -273,7 +268,92 @@ def test_status_lists_unlinked_and_excess_credit_notes(db):
             ).handle_update(update(text="/estado"))
 
     anyio.run(go)
-    reply = sent_texts(calls)[0]
+    return sent_texts(calls)[0]
+
+
+def test_status_lists_held_and_excess_credit_notes(db):
+    over = WM_NOTE_XML.replace(b"303.303", b"999.000").replace(
+        WM_NOTE.encode(), b"00000000000000000000000000000000000000000000000013"
+    )
+    run(db, PS_NOTE_XML, WM_INVOICE_XML, WM_NOTE_XML, over)
+    reply = status(db)
     assert "Facturas: 1" in reply
-    assert "Notas de crédito sin vincular: 1" in reply
+    assert "Notas de crédito retenidas: 1" in reply
+    assert "…00000011 — sin vincular — 4545.00000" in reply
     assert "Créditos en exceso: 1" in reply
+    assert "…00000013 — 772.721" in reply
+
+
+def test_status_caps_each_list_with_a_tail(db):
+    notes = [
+        PS_NOTE_XML.replace(PS_NOTE.encode(), f"{index:050d}".encode())
+        for index in range(100, 112)
+    ]
+    run(db, *notes)
+    reply = status(db)
+    assert "Notas de crédito retenidas: 12" in reply
+    assert reply.count("— sin vincular —") == 10
+    assert "y 2 más" in reply
+
+
+def test_invoice_cap_is_first_come_across_credit_notes(db):
+    first = WM_NOTE_XML.replace(b"303.303", b"400.000")
+    second = (
+        WM_NOTE_XML.replace(WM_NOTE.encode(), b"0" * 48 + b"13")
+        .replace(b"2025-11-18T09:00:00", b"2025-11-19T09:00:00")
+        .replace(b"303.303", b"200.000")
+    )
+    run(db, second, WM_INVOICE_XML, first)
+    # The earlier note fills the fruta line (303.303) and 96.697 unallocated;
+    # the later one gets the remaining 129.582 and its overflow is excess.
+    assert credits(db) == [
+        (WM_NOTE, 1, WM_INVOICE, 2, Decimal("303.303")),
+        (WM_NOTE, 1, WM_INVOICE, None, Decimal("96.697")),
+        ("0" * 48 + "13", 1, WM_INVOICE, None, Decimal("129.582")),
+    ]
+    with psycopg.connect(db) as conn:
+        assert dict(conn.execute("SELECT clave, excess FROM credit_note")) == {
+            WM_NOTE: Decimal(0),
+            "0" * 48 + "13": Decimal("70.418"),
+        }
+
+
+def test_reingesting_a_changed_credit_note_recomputes_allocations(db):
+    run(db, PS_INVOICE_XML, PS_NOTE_XML)
+    changed = PS_NOTE_XML.replace(b"4545.00000", b"1000.00000")
+    run(db, changed)
+    assert credits(db) == [(PS_NOTE, 1, PS_INVOICE, 1, Decimal("1000.00000"))]
+
+
+def test_unallocated_credit_is_inert_when_every_invoice_line_is_ignored(db):
+    unmatched = PS_NOTE_XML.replace(
+        b"<Codigo>1234567890123</Codigo>", b"<Codigo>5555555555555</Codigo>"
+    )
+    run(db, PS_INVOICE_XML, unmatched)
+    for number in (1, 2):
+        call(
+            db,
+            "ignore_invoice_line",
+            {"invoice_clave": PS_INVOICE, "line_number": number},
+        )
+    assert summary(db, "store") == {}
+    assert summary(db, "category") == {}
+    invoice = call(db, "get_invoice", {"clave": PS_INVOICE})["invoice"]
+    assert invoice["net_total"] == "12706.00"
+
+
+def test_credit_note_lines_cannot_be_pinned_or_ignored(db):
+    run(db, PS_INVOICE_XML, PS_NOTE_XML)
+
+    async def go():
+        async with client(db) as session:
+            for tool in ("ignore_invoice_line", "unpin_product_match"):
+                result = await session.call_tool(
+                    tool, {"invoice_clave": PS_NOTE, "line_number": 1}
+                )
+                assert result.isError
+                assert "Invoice Line not found" in result.content[0].text
+
+    anyio.run(go)
+    with psycopg.connect(db) as conn:
+        assert conn.execute("SELECT count(*) FROM line_override").fetchone() == (0,)

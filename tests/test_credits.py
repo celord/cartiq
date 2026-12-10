@@ -1,6 +1,7 @@
 from decimal import Decimal as D
 
 from cartiq.credits import (
+    AMBIGUOUS,
     CURRENCY_MISMATCH,
     UNLINKED,
     Document,
@@ -98,3 +99,24 @@ def test_one_note_can_credit_several_invoices():
         LineCredit("NC1", 1, "I1", 1, D(5)),
         LineCredit("NC1", 2, "I2", 1, D(7)),
     ]
+
+
+def test_consecutivo_links_only_within_the_credit_notes_store():
+    other = Document("OTHER", "0001", "CRC", D(10), (line(1, "10"),), (), "S2")
+    mine = Document("MINE", "0001", "CRC", D(10), (line(1, "10"),), (), "S1")
+    credit = Document("NC1", "NC1", "CRC", D(5), (line(1, "5"),), ("0001",), "S1")
+    result = allocate([credit], [mine, other])
+    assert result.links == {("NC1", "0001"): "MINE"}
+    assert result.credits == [LineCredit("NC1", 1, "MINE", 1, D(5))]
+
+
+def test_several_same_store_consecutivo_matches_hold_the_note_as_ambiguous():
+    first = Document("A", "0001", "CRC", D(10), (line(1, "10"),), (), "S1")
+    second = Document("B", "0001", "CRC", D(10), (line(1, "10"),), (), "S1")
+    credit = Document("NC1", "NC1", "CRC", D(5), (line(1, "5"),), ("0001",), "S1")
+    result = allocate([credit], [first, second])
+    assert result.credits == []
+    assert result.held == {"NC1": AMBIGUOUS}
+    # A Clave still links regardless of consecutivo collisions.
+    by_clave = Document("NC2", "NC2", "CRC", D(5), (line(1, "5"),), ("B",), "S1")
+    assert allocate([by_clave], [first, second]).links == {("NC2", "B"): "B"}

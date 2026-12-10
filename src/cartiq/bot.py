@@ -19,7 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from psycopg.types.json import Json
 
 from cartiq.config import BotSettings
-from cartiq.credits import NOT_CREDIT_NOTE
+from cartiq.credits import AMBIGUOUS, CURRENCY_MISMATCH, NOT_CREDIT_NOTE, UNLINKED
 from cartiq.timezone import COSTA_RICA
 
 TOOL_MARKUP = re.compile(r"<tool_call>|<function=")
@@ -148,6 +148,36 @@ class ChatMemory:
     def clear(self, chat_id: int) -> None:
         with psycopg.connect(self.database_url) as conn:
             conn.execute("DELETE FROM chat_turn WHERE chat_id = %s", (chat_id,))
+
+
+HELD_LABELS = {
+    UNLINKED: "sin vincular",
+    CURRENCY_MISMATCH: "moneda distinta",
+    AMBIGUOUS: "consecutivo ambiguo",
+}
+STATUS_LIST_LIMIT = 10
+
+
+def credit_note_lists(notes: list[tuple]) -> str:
+    """/estado's held and excess Notas de Crédito (ADR-0003), capped."""
+
+    def listing(title: str, entries: list[str]) -> str:
+        text = f"\n{title}: {len(entries)}"
+        for entry in entries[:STATUS_LIST_LIMIT]:
+            text += f"\n• …{entry}"
+        if len(entries) > STATUS_LIST_LIMIT:
+            text += f"\n  y {len(entries) - STATUS_LIST_LIMIT} más"
+        return text
+
+    held = [
+        f"{clave[-8:]} — {HELD_LABELS.get(reason, reason)} — {total}"
+        for clave, reason, total, _ in notes
+        if reason is not None
+    ]
+    excess = [f"{clave[-8:]} — {amount}" for clave, _, _, amount in notes if amount > 0]
+    return listing("Notas de crédito retenidas", held) + listing(
+        "Créditos en exceso", excess
+    )
 
 
 class Bot:
@@ -421,13 +451,13 @@ class Bot:
                 f"SELECT count(*) FROM invoice i WHERE owner = %s AND {NOT_CREDIT_NOTE}",
                 (self.owner,),
             ).fetchone()[0]
-            unlinked, excess = conn.execute(
-                """SELECT count(*) FILTER (WHERE n.held_reason IS NOT NULL),
-                          count(*) FILTER (WHERE n.excess > 0)
+            notes = conn.execute(
+                """SELECT n.clave, n.held_reason, i.total, n.excess
                    FROM credit_note n JOIN invoice i ON i.clave = n.clave
-                   WHERE i.owner = %s""",
+                   WHERE i.owner = %s AND (n.held_reason IS NOT NULL OR n.excess > 0)
+                   ORDER BY i.issued_at, n.clave""",
                 (self.owner,),
-            ).fetchone()
+            ).fetchall()
             unmatched = conn.execute(
                 f"""SELECT count(*) FROM invoice_line l JOIN invoice i ON i.id = l.invoice_id
                    JOIN store s ON s.id = i.store_id
@@ -453,8 +483,7 @@ class Bot:
         )
         return (
             f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
-            f"\nNotas de crédito sin vincular: {unlinked}"
-            f"\nCréditos en exceso: {excess}"
+            + credit_note_lists(notes)
         )
 
     async def handle_update(self, update: dict) -> None:

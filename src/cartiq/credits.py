@@ -23,6 +23,7 @@ CREDITED = """(SELECT COALESCE(sum(lc.amount), 0) FROM line_credit lc
 
 UNLINKED = "factura referenciada no ingerida"
 CURRENCY_MISMATCH = "moneda distinta a la factura referenciada"
+AMBIGUOUS = "ambiguous"
 
 _ITEM_NUMBER = re.compile(r"^(\d+)[\s\-–—:]")
 
@@ -46,6 +47,8 @@ class Document:
     total: Decimal
     lines: tuple[DocumentLine, ...]
     references: tuple[str, ...] = ()
+    # The issuing Store: a consecutivo is unique only within one issuer.
+    store: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,9 @@ def allocate(notes: list[Document], invoices: list[Document]) -> Allocation:
     lines: reads decide whether a credit counts.
     """
     by_clave = {invoice.clave: invoice for invoice in invoices}
-    by_number = {invoice.number: invoice for invoice in invoices}
+    by_number: dict[tuple[str, str], list[Document]] = {}
+    for invoice in invoices:
+        by_number.setdefault((invoice.store, invoice.number), []).append(invoice)
     line_room = {
         (invoice.clave, line.number): line.total
         for invoice in invoices
@@ -102,19 +107,26 @@ def allocate(notes: list[Document], invoices: list[Document]) -> Allocation:
     result = Allocation()
     for note in notes:
         linked = []
+        ambiguous = False
         for number in note.references:
-            invoice = by_clave.get(number) or by_number.get(number)
+            invoice = by_clave.get(number)
+            if invoice is None:
+                # A consecutivo links only to the credit note's own Store.
+                matches = by_number.get((note.store, number), [])
+                if len(matches) > 1:
+                    ambiguous = True
+                    continue
+                invoice = matches[0] if matches else None
             if invoice is None or invoice.clave == note.clave:
                 continue
             result.links[(note.clave, number)] = invoice.clave
             if invoice.currency == note.currency and invoice not in linked:
                 linked.append(invoice)
         if not linked:
-            result.held[note.clave] = (
-                CURRENCY_MISMATCH
-                if any(key[0] == note.clave for key in result.links)
-                else UNLINKED
-            )
+            if any(key[0] == note.clave for key in result.links):
+                result.held[note.clave] = CURRENCY_MISMATCH
+            else:
+                result.held[note.clave] = AMBIGUOUS if ambiguous else UNLINKED
             continue
         excess = Decimal(0)
         for line in note.lines:
@@ -158,7 +170,7 @@ def allocate(notes: list[Document], invoices: list[Document]) -> Allocation:
 
 def _documents(conn: Connection, owner: str, credit_notes: bool) -> list[Document]:
     rows = conn.execute(
-        f"""SELECT i.clave, i.numero_consecutivo, i.currency, i.total,
+        f"""SELECT i.clave, i.numero_consecutivo, i.currency, i.total, i.store_id,
                    l.line_number, l.cabys_code, l.commercial_code, l.description,
                    l.line_total,
                    ARRAY(SELECT r.numero FROM credit_reference r
@@ -169,9 +181,10 @@ def _documents(conn: Connection, owner: str, credit_notes: bool) -> list[Documen
         (owner, credit_notes),
     ).fetchall()
     documents: dict[str, Document] = {}
-    for clave, number, currency, total, *line, references in rows:
+    for clave, number, currency, total, store, *line, references in rows:
         document = documents.setdefault(
-            clave, Document(clave, number, currency, total, (), tuple(references))
+            clave,
+            Document(clave, number, currency, total, (), tuple(references), store),
         )
         if line[0] is not None:
             documents[clave] = Document(
@@ -181,6 +194,7 @@ def _documents(conn: Connection, owner: str, credit_notes: bool) -> list[Documen
                 total,
                 (*document.lines, DocumentLine(*line)),
                 document.references,
+                store,
             )
     return list(documents.values())
 

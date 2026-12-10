@@ -70,6 +70,11 @@ CREDIT_MARKER = sql.SQL("CASE WHEN {credit} > 0 THEN '↩️ ' ELSE '' END").for
     credit=CREDIT
 )
 UNALLOCATED = "Crédito sin asignar"
+# An Unallocated credit counts only while its invoice (alias i) has a counted
+# line; with every line Ignored it is inert, so no group goes negative.
+HAS_COUNTED_LINE = sql.SQL(
+    "EXISTS (SELECT 1 FROM invoice_line l WHERE l.invoice_id = i.id AND {})"
+).format(sql.SQL(NOT_IGNORED))
 OVERRIDE_JOIN = sql.SQL(
     "LEFT JOIN line_override o"
     " ON o.invoice_clave = i.clave AND o.line_number = l.line_number"
@@ -333,7 +338,10 @@ def create_app(
 
         group_by="product" counts the same item bought at different Stores once.
         Each product group carries a ``product_group`` identity key, since
-        different products can share a display name.
+        different products can share a display name. Credits from Notas de
+        Crédito are netted; Unallocated credits come off their Store and month
+        and show as "Crédito sin asignar" by category or product, and are left
+        out when a keyword query is given.
         """
         group = GROUP_EXPRESSIONS[group_by]
         by_product = group_by == "product"
@@ -366,6 +374,7 @@ def create_app(
                     FROM line_credit lc JOIN invoice i ON i.clave = lc.invoice_clave
                     JOIN store s ON s.id = i.store_id
                     WHERE lc.invoice_line IS NULL AND i.owner = %s AND {not_credit}
+                      AND {has_counted_line}
                       AND (%s::date IS NULL OR {local_date} >= %s::date)
                       AND (%s::date IS NULL OR {local_date} <= %s::date)
                       AND %s = '') totals
@@ -379,6 +388,7 @@ def create_app(
                     credit=CREDIT,
                     unallocated_group=unallocated_group,
                     unallocated_key=unallocated_key,
+                    has_counted_line=HAS_COUNTED_LINE,
                 ),
                 (
                     owner,
@@ -551,20 +561,24 @@ def create_app(
             ).fetchall()
             credits = conn.execute(
                 sql.SQL("""SELECT lc.credit_clave AS clave, sum(lc.amount) AS amount,
-                          sum(lc.amount) FILTER (WHERE lc.invoice_line IS NULL
-                              OR NOT EXISTS (SELECT 1 FROM line_override o
+                          sum(lc.amount) FILTER (WHERE (lc.invoice_line IS NULL
+                                  AND {has_counted_line})
+                              OR (lc.invoice_line IS NOT NULL AND NOT EXISTS (SELECT 1 FROM line_override o
                                   WHERE o.invoice_clave = lc.invoice_clave
                                     AND o.line_number = lc.invoice_line
-                                    AND o.ignored)) AS counted,
+                                    AND o.ignored))) AS counted,
                           (SELECT string_agg(r.reason, '; ' ORDER BY r.position)
                            FROM credit_reference r
                            WHERE r.credit_clave = lc.credit_clave
                              AND r.invoice_clave = lc.invoice_clave) AS reason
                    FROM line_credit lc
                    JOIN invoice n ON n.clave = lc.credit_clave AND n.owner = %s
+                   JOIN invoice i ON i.clave = lc.invoice_clave
                    WHERE lc.invoice_clave = %s
-                   GROUP BY lc.credit_clave, lc.invoice_clave
-                   ORDER BY lc.credit_clave"""),
+                   GROUP BY lc.credit_clave, lc.invoice_clave, i.id
+                   ORDER BY lc.credit_clave""").format(
+                    has_counted_line=HAS_COUNTED_LINE
+                ),
                 (owner, clave),
             ).fetchall()
             references = conn.execute(
@@ -664,6 +678,9 @@ def create_app(
                    LEFT JOIN line_override o
                      ON o.invoice_clave = i.clave AND o.line_number = l.line_number
                    WHERE i.owner = %s AND i.clave = %s AND l.line_number = %s
+                     AND """
+                + NOT_CREDIT_NOTE  # credit-note lines are never overridden
+                + """
                    FOR UPDATE OF l""",
                 (owner, invoice_clave, line_number),
             ).fetchone()
