@@ -97,7 +97,13 @@ def registered(worker) -> FakeScheduler:
 def test_registers_ingest_and_match_every_thirty_minutes(db):
     scheduler = registered(make_worker(db))
 
-    assert set(scheduler.jobs) == {"ingest", "match", "retry-unmatched", "check-cabys"}
+    assert set(scheduler.jobs) == {
+        "ingest",
+        "match",
+        "retry-unmatched",
+        "check-cabys",
+        "refresh-prices",
+    }
     for job_id in ("ingest", "match"):
         assert scheduler.jobs[job_id].trigger.interval == timedelta(minutes=30)
     # Jobs never overlap; missed runs collapse into one late run that still
@@ -328,7 +334,12 @@ def test_without_gmail_config_the_worker_skips_ingest_but_keeps_the_rest(db, cap
 
     scheduler = registered(worker)
 
-    assert set(scheduler.jobs) == {"match", "retry-unmatched", "check-cabys"}
+    assert set(scheduler.jobs) == {
+        "match",
+        "retry-unmatched",
+        "check-cabys",
+        "refresh-prices",
+    }
     assert "[gmail]" in caplog.text
 
 
@@ -370,7 +381,13 @@ def test_run_worker_registers_the_schedule_and_starts(db):
     run_worker(db, config, make_scheduler=lambda: scheduler)
 
     assert scheduler.start_calls == 1
-    assert set(scheduler.jobs) == {"ingest", "match", "retry-unmatched", "check-cabys"}
+    assert set(scheduler.jobs) == {
+        "ingest",
+        "match",
+        "retry-unmatched",
+        "check-cabys",
+        "refresh-prices",
+    }
 
 
 def test_worker_command_wires_the_config_into_run_worker(db, tmp_path, monkeypatch):

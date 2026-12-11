@@ -157,6 +157,25 @@ Finally it groups Catalog Products across Stores into Canonical Products (see
 [Cross-store grouping](#cross-store-grouping)); a grouping failure is logged
 and retried on the next pass.
 
+### Daily price refresh
+
+Every day at a random time between 03:00 and 03:30 Costa Rica time the worker
+re-checks the prices of the Catalog Products matched to the configured owner's
+Invoice Lines bought in the last 12 months (any match method; Ignored lines
+and Notas de Crédito don't count), plus the other Stores' members of each
+one's Canonical Product. Each product costs one outbound request to its Store
+(Walmart's VTEX search or PriceSmart's Bloomreach endpoint) through the shared
+1-request-per-second throttle. A changed price appends a row to
+`catalog_price` (append-only history, CRC; seeded at migration from the cached
+prices) and updates the `latest_price` cache; every reached product gets a new
+`price_checked_at`. A product the Store no longer lists keeps its last price,
+gets `unavailable_since`, and is re-checked weekly instead of daily until it
+reappears. Any request error (timeout, 429, 5xx, connection failure) is an
+outage: that Store's run stops for the night with its remaining prices
+unchanged, and the next night retries. When every request to a Store fails on
+3 consecutive Costa Rica nights, `/estado` shows a `Tiendas:` Store breakage
+line until a request to that Store succeeds again.
+
 ## MCP search service
 
 Add the following to the existing `~/.config/cartiq/config.toml` (the top-level

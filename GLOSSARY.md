@@ -27,3 +27,7 @@
 **Chat** — The conversational interface where the user asks questions about their purchases (v1: Telegram).
 
 **CABYS Category** — Hacienda's official classification of goods and services; every Invoice Line carries one, so purchases can be grouped by category even without a Product Match.
+
+**Store breakage** — A Store whose every price-refresh request failed on 3 consecutive nights; flagged in `/estado` until a request to it succeeds.
+
+**Unavailable** — A Catalog Product its Store no longer lists; it keeps its last price and is re-checked weekly instead of daily.

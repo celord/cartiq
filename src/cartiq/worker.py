@@ -16,6 +16,9 @@ Schedule (decisions #11):
   the explicit weekly retry pass over unmatched lines.
 - ``check-cabys`` monthly (day 1, 06:00 UTC): detect an in-place revision of
   the BCCR file.
+- ``refresh-prices`` daily around 03:00 Costa Rica time (up to
+  ``PRICE_REFRESH_JITTER_SECONDS`` late): re-check the prices of recently
+  bought Catalog Products (``cartiq.prices``, issue #49).
 
 Every job body is wrapped (``wrap_job``) so a Gmail, Store-site, CABYS or
 database error is logged and retried on the job's next run; the worker itself
@@ -50,6 +53,8 @@ from cartiq.grouping import group_catalog_products
 from cartiq.http import HttpSource, UrllibHttpSource
 from cartiq.mailbox import Mailbox
 from cartiq.pipeline import ingest, match_products
+from cartiq.prices import refresh_prices
+from cartiq.timezone import COSTA_RICA
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +62,8 @@ PIPELINE_MINUTES = 30
 # 06:00 UTC is midnight in America/Costa_Rica (UTC-6, no DST): quiet hours
 # for the weekly retry and the monthly CABYS check.
 CRON_TIMEZONE = UTC
+PRICE_REFRESH_HOUR = 3  # Costa Rica time
+PRICE_REFRESH_JITTER_SECONDS = 30 * 60
 
 
 def default_catalogs() -> dict[str, StoreCatalog]:
@@ -166,6 +173,11 @@ class Worker:
             group_catalog_products(self.database_url, now=self.now())
         except Exception:
             logger.exception("Grouping Catalog Products failed; retried next pass")
+
+    def run_price_refresh(self) -> None:
+        refresh_prices(
+            self.database_url, self.catalogs, owner=self.owner, now=self.now()
+        )
 
     def run_cabys_check(self) -> None:
         result = check_cabys(
@@ -281,6 +293,16 @@ def register_jobs(scheduler: Any, worker: Worker) -> None:
                 "check-cabys",
                 CronTrigger(day=1, hour=6, minute=0, timezone=CRON_TIMEZONE),
                 worker.run_cabys_check,
+            ),
+            (
+                "refresh-prices",
+                CronTrigger(
+                    hour=PRICE_REFRESH_HOUR,
+                    minute=0,
+                    timezone=COSTA_RICA,
+                    jitter=PRICE_REFRESH_JITTER_SECONDS,
+                ),
+                worker.run_price_refresh,
             ),
         ]
     )

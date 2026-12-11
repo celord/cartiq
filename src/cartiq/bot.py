@@ -20,6 +20,7 @@ from psycopg.types.json import Json
 
 from cartiq.config import BotSettings
 from cartiq.credits import AMBIGUOUS, CURRENCY_MISMATCH, NOT_CREDIT_NOTE, UNLINKED
+from cartiq.prices import broken_stores
 from cartiq.timezone import COSTA_RICA
 
 TOOL_MARKUP = re.compile(r"<tool_call>|<function=")
@@ -156,6 +157,15 @@ HELD_LABELS = {
     AMBIGUOUS: "consecutivo ambiguo",
 }
 STATUS_LIST_LIMIT = 10
+
+
+def store_breakage_text(broken: list[tuple[str, int]]) -> str:
+    """The /estado line for Stores whose price refresh keeps failing."""
+    if not broken:
+        return ""
+    return "\nTiendas: " + "; ".join(
+        f"{name} sin precios ({nights} noches fallidas)" for name, nights in broken
+    )
 
 
 def credit_note_lists(notes: list[tuple]) -> str:
@@ -469,6 +479,7 @@ class Bot:
             health = conn.execute(
                 "SELECT ok, problem FROM cabys_health WHERE id = 1"
             ).fetchone()
+            broken = broken_stores(conn)
         run_text = (
             f"{run[0].astimezone(COSTA_RICA):%Y-%m-%d %H:%M} (procesadas: {run[2]}, errores: {run[3]})"
             if run
@@ -483,6 +494,7 @@ class Bot:
         )
         return (
             f"Última ingesta: {run_text}\nFacturas: {invoices}\nLíneas sin match: {unmatched}\nCABYS: {health_text}"
+            + store_breakage_text(broken)
             + credit_note_lists(notes)
         )
 
