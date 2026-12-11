@@ -1,7 +1,7 @@
 ## Agent environment
 
 Refer to `~/.claude/memories/` for agent behavior and preferences. Key rules:
-- Orca workers: prefer `github-copilot/gpt-6.1-terra` model (Qwen workers end turns early)
+- Orca workers: choose claude code and opencode good but cheap models for easy tasks.
 - Every worker brief says "send worker_done before ending your turn"
 - Write scripts with file tool, not shell heredocs (heredocs hang)
 - Orca's "Cannot find module" error: restart Orca
