@@ -10,7 +10,7 @@ through its Store's catalog adapter by its stored code:
   the price differs from the newest one;
 - ``None`` means the Store no longer lists it: it keeps its last price, is
   marked ``unavailable_since`` and re-checked weekly instead of daily;
-- any exception (timeout, 429, 5xx, transport error) is an outage: that
+- a transport or HTTP error (timeout, 429, 5xx: OSError) is an outage: that
   Store's run stops with its remaining prices unchanged; the next night
   retries. Every request failing on ``BREAKAGE_NIGHTS`` consecutive nights
   is Store breakage, shown in ``/estado``.
@@ -79,23 +79,41 @@ def refresh_prices(
         adapters[store_id] = adapter
     for store_id, products in by_store.items():
         catalog = catalogs.get(adapters[store_id])
-        if catalog is not None:
-            _refresh_store(database_url, store_id, catalog, products, now)
+        if catalog is None:
+            logger.warning(
+                "Store %s has no catalog adapter configured: skipping its"
+                " price refresh (%s products)",
+                store_id,
+                len(products),
+            )
+            continue
+        _refresh_store(database_url, store_id, catalog, products, now)
 
 
 def _refresh_store(database_url, store_id, catalog, products, now) -> None:
-    succeeded = False
+    succeeded = outage = False
     for product_id, code in products:
         try:
             result = catalog.lookup(code)
-        except Exception:
+        except OSError:
+            # urllib's HTTPError (429, 5xx), URLError and timeouts.
             logger.warning(
                 "Price refresh outage at Store %s (%s): stopping its run",
                 store_id,
                 code,
                 exc_info=True,
             )
+            outage = True
             break
+        except Exception:
+            # A malformed record for this product, not an outage: skip it.
+            logger.warning(
+                "Price refresh skipped catalog_product %s at Store %s",
+                product_id,
+                store_id,
+                exc_info=True,
+            )
+            continue
         succeeded = True
         with psycopg.connect(database_url) as conn:
             if result is None:
@@ -128,7 +146,8 @@ def _refresh_store(database_url, store_id, catalog, products, now) -> None:
                        VALUES (%s, %s, %s, %s)""",
                     (product_id, price, CATALOG_CURRENCY, now),
                 )
-    _record_night(database_url, store_id, succeeded, now)
+    if succeeded or outage:
+        _record_night(database_url, store_id, succeeded, now)
 
 
 def _record_night(database_url, store_id, succeeded, now) -> None:

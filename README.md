@@ -166,15 +166,21 @@ and Notas de Crédito don't count), plus the other Stores' members of each
 one's Canonical Product. Each product costs one outbound request to its Store
 (Walmart's VTEX search or PriceSmart's Bloomreach endpoint) through the shared
 1-request-per-second throttle. A changed price appends a row to
-`catalog_price` (append-only history, CRC; seeded at migration from the cached
-prices) and updates the `latest_price` cache; every reached product gets a new
-`price_checked_at`. A product the Store no longer lists keeps its last price,
+`catalog_price` (price history, CRC; seeded at migration from the cached
+prices; append-only by convention, nothing in the database enforces it) and
+updates the `latest_price` cache; every reached product gets a new
+`price_checked_at`. `catalog_product.fetched_at` now means the last successful
+price observation: the refresh overwrites it whenever the Store returns the
+product. A product the Store no longer lists keeps its last price,
 gets `unavailable_since`, and is re-checked weekly instead of daily until it
-reappears. Any request error (timeout, 429, 5xx, connection failure) is an
-outage: that Store's run stops for the night with its remaining prices
-unchanged, and the next night retries. When every request to a Store fails on
-3 consecutive Costa Rica nights, `/estado` shows a `Tiendas:` Store breakage
-line until a request to that Store succeeds again.
+reappears. A transport or HTTP error (timeout, 429, 5xx, connection failure)
+is an outage: that Store's run stops for the night with its remaining prices
+unchanged, and the next night retries. Any other lookup error (a malformed
+product record) is logged with the Catalog Product id and that product is
+skipped, unchanged, while the run continues; it never counts toward breakage.
+A Store with no catalog adapter configured is logged and skipped. When every
+request to a Store fails on 3 consecutive Costa Rica nights, `/estado` shows a
+`Tiendas:` Store breakage line until a request to that Store succeeds again.
 
 ## MCP search service
 

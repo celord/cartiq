@@ -31,3 +31,5 @@
 **Store breakage** — A Store whose every price-refresh request failed on 3 consecutive nights; flagged in `/estado` until a request to it succeeds.
 
 **Unavailable** — A Catalog Product its Store no longer lists; it keeps its last price and is re-checked weekly instead of daily.
+
+**Price history** — The `catalog_price` rows of a Catalog Product, one per observed price change; append-only by convention. The product's `latest_price` caches the newest price and `fetched_at` records the last successful price observation.

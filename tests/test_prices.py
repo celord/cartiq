@@ -6,9 +6,8 @@ CatalogProduct, None (no longer listed) or an exception to raise (outage).
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
-import httpx
 import psycopg
 from fake_scheduler import FakeScheduler
 from test_bot import echo_llm, make_bot, recording_telegram
@@ -282,6 +281,50 @@ def test_outage_after_some_successes_keeps_them(db):
     assert row(db, second)[2] is None
 
 
+def test_a_malformed_product_is_skipped_without_stopping_the_run(db, caplog):
+    with psycopg.connect(db) as conn:
+        seed_stores(conn)
+        bad = product(conn, "walmart", "a")
+        good = product(conn, "walmart", "b")
+        for product_id in (bad, good):
+            bought(conn, product_id)
+    before = row(db, bad)
+
+    for night in range(3):
+        catalogs = run(
+            db,
+            FakeCatalog({"a": KeyError("productName"), "b": priced("5")}),
+            now=NOW + timedelta(days=night),
+        )
+        assert catalogs["vtex"].lookups == ["a", "b"]
+
+    assert row(db, bad) == before  # no price change, no check-time bump
+    assert row(db, good)[0] == Decimal(5)
+    assert broken(db) == {"walmart": 0}
+    assert f"catalog_product {bad}" in caplog.text
+
+
+def test_a_malformed_first_product_alone_is_not_breakage(db):
+    with psycopg.connect(db) as conn:
+        seed_stores(conn)
+        bought(conn, product(conn, "walmart", "a"))
+
+    for night in range(3):
+        run(db, FakeCatalog({"a": KeyError("x")}), now=NOW + timedelta(days=night))
+
+    assert broken(db) in ({}, {"walmart": 0})
+
+
+def test_unconfigured_adapter_is_logged(db, caplog):
+    with psycopg.connect(db) as conn:
+        seed_stores(conn)
+        bought(conn, product(conn, "walmart", "a"))
+
+    refresh_prices(db, {}, owner=OWNER, now=NOW)
+
+    assert "no catalog adapter" in caplog.text
+
+
 def broken(db):
     with psycopg.connect(db) as conn:
         return dict(
@@ -296,7 +339,7 @@ def test_three_all_failed_nights_flag_breakage_and_a_success_clears_it(db):
         seed_stores(conn)
         rice = product(conn, "walmart", "rice")
         bought(conn, rice)
-    down = FakeCatalog({"rice": httpx.ConnectError("down")})
+    down = FakeCatalog({"rice": URLError("down")})
 
     run(db, down)
     run(db, down, now=NOW + timedelta(hours=1))  # same night counts once
