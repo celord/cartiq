@@ -12,7 +12,7 @@ Gmail labels → Hacienda XML Invoices → Postgres → code-based Product Match
 - Text/LLM **fallback matcher** for Invoice Lines whose code doesn't resolve.
 - **Cross-store product grouping**: the same product from different Stores counted as one.
 
-## Phase 3: Agents and write tools
+## Phase 3: Agents and write tools (map: [#35](https://github.com/celord/cartiq/issues/35))
 
 - Write tools in the Chat: fix a Product Match, ignore an Invoice Line.
 - Credit notes (*Nota de Crédito*) reduce spending totals.
