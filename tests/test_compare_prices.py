@@ -5,6 +5,7 @@ import anyio
 import psycopg
 from test_mcp import client
 
+from cartiq.embeddings import DIMENSIONS
 from cartiq.timezone import COSTA_RICA
 
 NOW = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
@@ -387,6 +388,101 @@ def test_product_without_price_history_is_priced_in_catalog_currency(db):
     _, stores = stores_of(compare(db, "leche"))
 
     assert stores["Walmart"]["current_price"]["currency"] == "CRC"
+
+
+def embed(db, code, *parts):
+    """Store a unit-ish vector: parts are weights on axes 0, 1, ..."""
+    vector = [0.0] * DIMENSIONS
+    for axis, weight in enumerate(parts):
+        vector[axis] = weight
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE catalog_product SET embedding = %s::halfvec WHERE code = %s",
+            (str(vector), code),
+        )
+
+
+def add_product(db, store, code, name, size="1 kg", price=None):
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO store (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (store, store.title()),
+        )
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, size, fetched_at,
+                   latest_price, price_checked_at)
+               VALUES (%s, %s, %s, %s, %s, %s, CASE WHEN %s::numeric IS NULL
+                   THEN NULL ELSE now() END)""",
+            (store, code, name, size, NOW, price, price),
+        )
+
+
+def test_similar_elsewhere_guesses_for_single_store_groups(db):
+    seed(db)
+    embed(db, "w-rice", 1.0)
+    add_product(db, "mas", "m-rice", "Arroz Pozuelo", price="1500")
+    embed(db, "m-rice", 0.8, 0.6)  # similarity 0.80
+    add_product(db, "mas", "m-far", "Frijoles")
+    embed(db, "m-far", 0.5, 0.866)  # 0.50: below threshold
+    add_product(db, "mas", "m-stale", "Arroz Viejo")
+    embed(db, "m-stale", 0.9, 0.436)  # ~0.90, no price
+
+    [group] = compare(db, "arroz")["groups"]
+
+    assert group["cross_store"] is False
+    assert group["similar_elsewhere"] == [
+        {
+            "name": "Arroz Viejo",
+            "store": "Mas",
+            "similarity": "0.90",
+            "guess": True,
+        },
+        {
+            "name": "Arroz Pozuelo",
+            "store": "Mas",
+            "similarity": "0.80",
+            "guess": True,
+            "current_price": {
+                "price": "1500",
+                "currency": "CRC",
+                "checked": group["similar_elsewhere"][1]["current_price"]["checked"],
+                "price_per": {"amount": "1500.00000", "unit": "kg"},
+            },
+        },
+    ]
+    assert "cheaper_at" not in group
+
+
+def test_guesses_are_limited_per_store_and_skip_bought_stores(db):
+    seed(db)
+    embed(db, "w-rice", 1.0)
+    for n in range(5):
+        add_product(db, "mas", f"m{n}", f"Arroz {n}")
+        embed(db, f"m{n}", 0.9 - n * 0.01, 0.4)
+    add_product(db, "walmart", "w-other", "Arroz Otro")  # bought-at Store
+    embed(db, "w-other", 0.95, 0.3)
+
+    [group] = compare(db, "arroz")["groups"]
+
+    assert [g["name"] for g in group["similar_elsewhere"]] == [
+        "Arroz 0",
+        "Arroz 1",
+        "Arroz 2",
+    ]
+
+
+def test_no_guesses_without_embedding_or_for_cross_store_groups(db):
+    seed(db)
+    add_product(db, "mas", "m-rice", "Arroz Pozuelo")
+    embed(db, "m-rice", 1.0)
+    embed(db, "w-milk", 1.0)
+    embed(db, "p-milk", 1.0)
+
+    rice = compare(db, "arroz")["groups"][0]
+    milk = compare(db, "leche")["groups"][0]
+
+    assert "similar_elsewhere" not in rice  # rice has no embedding
+    assert milk["cross_store"] is True and "similar_elsewhere" not in milk
 
 
 def test_cheaper_at_function():

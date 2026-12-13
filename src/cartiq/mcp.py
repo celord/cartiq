@@ -4,6 +4,7 @@ Reads are read-only; the few write tools are narrow and audited (ADR-0001).
 """
 
 import hmac
+import json
 from base64 import b64encode
 from contextlib import contextmanager
 from datetime import date, datetime, time
@@ -68,6 +69,8 @@ PRODUCT_SUMMARY_KEY = sql.SQL(
 
 
 CLEANUP_CANDIDATES = 3
+GUESS_LIMIT = 3
+GUESS_MIN_SIMILARITY = Decimal("0.70")
 
 # Visible markers for Pinned and Ignored Invoice Lines (ADR-0001); needs
 # aliases m (product_match) and o (line_override).
@@ -199,6 +202,10 @@ def current_prices(conn, group_keys: list[str]) -> list[dict]:
     Each: product id, group key, store, price, currency (of the newest price
     observation, else the catalog's), checked date and price_per when the size parses.
     """
+    return _fresh_prices(conn, sql.SQL("{group} = ANY(%s)"), group_keys)
+
+
+def _fresh_prices(conn, condition: sql.Composable, selector) -> list[dict]:
     rows = conn.execute(
         sql.SQL("""SELECT {group}, s.name, p.latest_price, p.size,
                   (p.price_checked_at AT TIME ZONE {tz})::date,
@@ -206,13 +213,15 @@ def current_prices(conn, group_keys: list[str]) -> list[dict]:
                    WHERE h.catalog_product_id = p.id
                    ORDER BY h.observed_at DESC LIMIT 1), p.id
            FROM catalog_product p JOIN store s ON s.id = p.store_id
-           WHERE {group} = ANY(%s) AND p.unavailable_since IS NULL
+           WHERE {condition} AND p.unavailable_since IS NULL
              AND p.latest_price IS NOT NULL
              AND p.price_checked_at >= now() - make_interval(days => %s)
            ORDER BY p.id""").format(
-            group=PRODUCT_GROUP, tz=sql.Literal(COSTA_RICA.key)
+            group=PRODUCT_GROUP,
+            condition=condition.format(group=PRODUCT_GROUP),
+            tz=sql.Literal(COSTA_RICA.key),
         ),
-        (group_keys, FRESH_PRICE_DAYS),
+        (selector, FRESH_PRICE_DAYS),
     ).fetchall()
     return [
         {
@@ -226,6 +235,60 @@ def current_prices(conn, group_keys: list[str]) -> list[dict]:
         }
         for key, store_name, price, size, checked, currency, product_id in rows
     ]
+
+
+def guesses_for_group(conn, key: str, bought_at: set[str]) -> list[dict]:
+    """Semantic guesses (ADR-0005) at Stores the owner has not bought *key* at.
+
+    Nearest embedded Catalog Products to the group's members, at least
+    GUESS_MIN_SIMILARITY similar, at most GUESS_LIMIT per Store, never a member.
+    """
+    members = conn.execute(
+        sql.SQL(
+            "SELECT p.id, p.embedding::text FROM catalog_product p WHERE {group} = %s"
+        ).format(group=PRODUCT_GROUP),
+        (key,),
+    ).fetchall()
+    member_ids = {pid for pid, _ in members}
+    vectors = [json.loads(text) for _, text in members if text is not None]
+    stores = conn.execute(
+        "SELECT id, name FROM store WHERE name <> ALL(%s) ORDER BY id",
+        (list(bought_at),),
+    ).fetchall()
+    guesses = []
+    for store_id, store_name in stores:
+        best: dict[int, dict] = {}
+        for vector in vectors:
+            for c in nearest_candidates(
+                conn, store_id, vector, GUESS_LIMIT + len(member_ids)
+            ):
+                c["similarity"] = Decimal(str(c["similarity"]))
+                if c["id"] in member_ids or c["similarity"] < GUESS_MIN_SIMILARITY:
+                    continue
+                if c["id"] not in best or c["similarity"] > best[c["id"]]["similarity"]:
+                    best[c["id"]] = c
+        top = sorted(best.values(), key=lambda c: (-c["similarity"], c["id"]))
+        guesses += [{**c, "store": store_name} for c in top[:GUESS_LIMIT]]
+    if not guesses:
+        return []
+    fresh = {
+        c["id"]: c
+        for c in _fresh_prices(
+            conn, sql.SQL("p.id = ANY(%s)"), [g["id"] for g in guesses]
+        )
+    }
+    result = []
+    for g in guesses:
+        entry = {
+            "name": g["name"],
+            "store": g["store"],
+            "similarity": str(g["similarity"].quantize(Decimal("0.01"))),
+            "guess": True,
+        }
+        if g["id"] in fresh:
+            entry["current_price"] = current_price_entry(fresh[g["id"]])
+        result.append(entry)
+    return result
 
 
 def current_price_entry(current: dict) -> dict:
@@ -624,6 +687,10 @@ def create_app(
         date it was checked, omitted if older than 3 days or unavailable), and
         a group cheaper_at when another Store's current price is at least 5%
         lower per kg, L or unit than that of the Store last bought at.
+        A group with cross_store false may carry similar_elsewhere: up to 3
+        guesses per other Store (name, store, similarity, guess: true, and a
+        fresh current_price). They are semantic guesses, only possibly
+        equivalent, never the same product, and feed no other tool.
         """
         keyword = query.strip()
         if not keyword:
@@ -685,6 +752,15 @@ def create_app(
                 > 1,
                 "stores": list(group["stores"].values()),
             }
+            if not item["cross_store"]:
+                with read_only_connection() as conn:
+                    guesses = guesses_for_group(
+                        conn,
+                        key,
+                        {n for (n, _), s in group["stores"].items() if "latest" in s},
+                    )
+                if guesses:
+                    item["similar_elsewhere"] = guesses
             hint = _cheaper_hint(group["stores"], offers.get(key, []))
             if hint:
                 item["cheaper_at"] = hint

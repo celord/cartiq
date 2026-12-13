@@ -226,7 +226,7 @@ found. Each group (`product_group`, `name`) lists, per Store, the `latest` and
 Product's size parses (`kg`, `g`, `L`, `ml`, units), a `price_per` price per
 1 kg, 1 L or unit, computed per line from that line's own Catalog Product size (so one Store may show it while another does not); it is omitted otherwise. A Store with purchases in several currencies gets one entry per currency, never mixed. `cross_store` is true when the
 group was bought at more than one Store; an ungrouped product reports
-`false` with its single-Store prices. `latest` and `lowest` come only from the owner's
+`false` with its single-Store prices, plus `similar_elsewhere` when embeddings find look-alikes (below). `latest` and `lowest` come only from the owner's
 Invoice Lines (ignored lines are excluded, pinned lines count with their pinned
 product). Each Store entry may also carry `current_price` (`price`, `currency`,
 `checked` date, and `price_per` when the size parses): the catalog price kept
@@ -240,6 +240,16 @@ when another Store's current price is at least 5% lower per kg, L or unit
 the same currency and unit are compared. The logic is the pure
 `cartiq.prices.cheaper_at`, reused by later recommendation tools. This amends
 #38 decision 5 (paid-only) as decided in ADR-0004. At most 50 groups, with `has_more`.
+
+For a group with `cross_store` false, `compare_prices` also returns
+`similar_elsewhere`: semantic guesses (ADR-0005) at Stores the owner has not
+bought the group at. Per Store, up to 3 (`GUESS_LIMIT`) nearest Catalog
+Products by embedding with similarity of at least 0.70 (`GUESS_MIN_SIMILARITY`);
+no CABYS filter, group members skipped. Each guess has `name`, `store`,
+`similarity` (decimal string), `guess: true` and, only when fresh and
+available, `current_price`. Guesses are computed at query time and never feed
+`cheaper_at`, `price_drops` or `shopping_suggestions`; a product without an
+embedding has none. The bot calls them "posiblemente equivalente".
 
 `price_drops` (read-only, no arguments) lists products the owner buys whose
 current catalog price is a deal. Only a Current price counts (checked within
