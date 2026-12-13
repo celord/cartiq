@@ -44,6 +44,11 @@ CHEAPER_AT_MIN_SAVING = Decimal("0.05")
 # RECENT_PURCHASE_DAYS.
 PRICE_DROP_MIN_DROP = Decimal("0.10")
 PRICE_DROP_WINDOW_DAYS = 60
+# Shopping suggestions: a group bought on at least this many distinct days in
+# RECENT_PURCHASE_DAYS is due once the days since its last purchase reach this
+# fraction of the median gap between purchase days.
+SUGGESTION_MIN_PURCHASES = 3
+SUGGESTION_DUE_FRACTION = Decimal("0.9")
 
 
 @dataclass(frozen=True)

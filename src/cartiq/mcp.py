@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
 from functools import wraps
+from itertools import pairwise
+from statistics import median
 from typing import Annotated, Literal
 
 import psycopg
@@ -31,6 +33,8 @@ from cartiq.prices import (
     PRICE_DROP_MIN_DROP,
     PRICE_DROP_WINDOW_DAYS,
     RECENT_PURCHASE_DAYS,
+    SUGGESTION_DUE_FRACTION,
+    SUGGESTION_MIN_PURCHASES,
     Offer,
     cheaper_at,
 )
@@ -218,6 +222,34 @@ def offers_by_group(current: list[dict]) -> dict[str, list[Offer]]:
                 )
             )
     return offers
+
+
+def recent_purchases(conn, owner: str) -> list[tuple]:
+    """The owner's counted purchases of the last 12 months matched to a Catalog
+    Product, oldest first: group key, name, Store, Costa Rica day, unit price,
+    currency, size, product id, quantity. Ignored lines, credit notes and fully
+    credited lines are excluded."""
+    return conn.execute(
+        sql.SQL("""SELECT {group}, {name}, s.name, {local_date},
+                  l.unit_price, i.currency, p.size, p.id, l.quantity
+           FROM invoice_line l
+           JOIN invoice i ON i.id = l.invoice_id
+           JOIN store s ON s.id = i.store_id
+           JOIN product_match m USING (invoice_id, line_number)
+           JOIN catalog_product p ON p.id = m.catalog_product_id
+           WHERE i.owner = %s AND {not_ignored} AND {not_credit}
+             AND {credit} < l.line_total
+             AND i.issued_at >= now() - make_interval(days => %s)
+           ORDER BY i.issued_at, i.id, l.line_number""").format(
+            group=PRODUCT_GROUP,
+            name=GROUP_EXPRESSIONS["product"],
+            local_date=LOCAL_DATE,
+            not_ignored=sql.SQL(NOT_IGNORED),
+            not_credit=NOT_CREDIT,
+            credit=CREDIT,
+        ),
+        (owner, RECENT_PURCHASE_DAYS),
+    ).fetchall()
 
 
 def with_from_alias(function):
@@ -650,27 +682,7 @@ def create_app(
         at least 5% lower than that of the Store last bought at.
         """
         with read_only_connection() as conn:
-            rows = conn.execute(
-                sql.SQL("""SELECT {group}, {name}, s.name, {local_date},
-                          l.unit_price, i.currency, p.size, p.id
-                   FROM invoice_line l
-                   JOIN invoice i ON i.id = l.invoice_id
-                   JOIN store s ON s.id = i.store_id
-                   JOIN product_match m USING (invoice_id, line_number)
-                   JOIN catalog_product p ON p.id = m.catalog_product_id
-                   WHERE i.owner = %s AND {not_ignored} AND {not_credit}
-                     AND {credit} < l.line_total
-                     AND i.issued_at >= now() - make_interval(days => %s)
-                   ORDER BY i.issued_at, i.id, l.line_number""").format(
-                    group=PRODUCT_GROUP,
-                    name=GROUP_EXPRESSIONS["product"],
-                    local_date=LOCAL_DATE,
-                    not_ignored=sql.SQL(NOT_IGNORED),
-                    not_credit=NOT_CREDIT,
-                    credit=CREDIT,
-                ),
-                (owner, RECENT_PURCHASE_DAYS),
-            ).fetchall()
+            rows = recent_purchases(conn, owner)
             current = current_prices(conn, list({row[0] for row in rows}))
             bought = {row[7] for row in rows}
             candidates = [c for c in current if c["id"] in bought]
@@ -717,7 +729,7 @@ def create_app(
             unit = (c["per"] or {}).get("unit", f"p{c['id']}")
             amount = Decimal(c["per"]["amount"]) if c["per"] else c["price"]
             lowest = None
-            for key, _, store_name, day, price, currency, size, product_id in rows:
+            for key, _, store_name, day, price, currency, size, product_id, _ in rows:
                 if key != c["key"] or currency != c["currency"]:
                     continue
                 paid_unit, paid_amount = comparable(price, size, product_id)
@@ -752,6 +764,58 @@ def create_app(
 
     server.add_tool(
         price_drops,
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    )
+
+    def shopping_suggestions() -> dict:
+        """Product groups the owner is probably due to buy again.
+
+        Considers groups bought on at least 3 distinct Costa Rica days in the
+        last 12 months (Ignored lines, credit notes and fully credited lines
+        excluded). A group is due once the days since its last purchase reach
+        90% of the median gap between its purchase days. Each suggestion has the
+        typical quantity (median quantity bought), days_since_last,
+        median_gap_days and cheapest_store: the cheaper_at hint from fresh
+        current prices (null when none applies). Nothing is persisted.
+        """
+        with read_only_connection() as conn:
+            rows = recent_purchases(conn, owner)
+            current = current_prices(conn, list({row[0] for row in rows}))
+        today = datetime.now(COSTA_RICA).date()
+        offers = offers_by_group(current)
+        groups = summarize_purchases(rows)
+        days: dict[str, set[date]] = {}
+        quantities: dict[str, list[Decimal]] = {}
+        for row in rows:
+            key, day, quantity = row[0], row[3], row[8]
+            days.setdefault(key, set()).add(day)
+            quantities.setdefault(key, []).append(quantity)
+        due = []
+        for key, group_days in days.items():
+            if len(group_days) < SUGGESTION_MIN_PURCHASES:
+                continue
+            ordered = sorted(group_days)
+            median_gap = median([Decimal((b - a).days) for a, b in pairwise(ordered)])
+            since_last = (today - ordered[-1]).days
+            if since_last < median_gap * SUGGESTION_DUE_FRACTION:
+                continue
+            due.append(
+                {
+                    "product_group": key,
+                    "name": groups[key]["name"],
+                    "typical_quantity": f"{median(quantities[key]).normalize():f}",
+                    "days_since_last": since_last,
+                    "median_gap_days": f"{median_gap.normalize():f}",
+                    "cheapest_store": _cheaper_hint(
+                        groups[key]["stores"], offers.get(key, [])
+                    ),
+                }
+            )
+        due.sort(key=lambda d: (-d["days_since_last"], d["product_group"]))
+        return {"suggestions": due[:50], "has_more": len(due) > 50}
+
+    server.add_tool(
+        shopping_suggestions,
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
 

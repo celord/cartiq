@@ -35,6 +35,7 @@ HELP_MESSAGE = (
     "fijado y 🚫 una línea ignorada.\n"
     "/revisar te propone limpiar líneas sin producto. "
     "/ofertas muestra productos que compras con precio bajo. "
+    "/lista sugiere qué productos ya toca volver a comprar. "
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
 WRITE_PROMPT = (
@@ -59,6 +60,12 @@ OFFERS_PROMPT = (
     "precio actual bajó, con la regla que se cumplió (price_drop: al menos 10% menos "
     "que el precio anterior; below_lowest_paid: menos que el menor precio que pagué), "
     "el precio actual con su fecha y, si viene, la tienda de cheaper_at."
+)
+LIST_PROMPT = (
+    "Sugiéreme qué comprar: usa shopping_suggestions y lista los productos que ya "
+    "toca volver a comprar, con la cantidad habitual, los días desde la última "
+    "compra (y cada cuántos días suelo comprarlo) y, si viene, la tienda de "
+    "cheapest_store."
 )
 CONFIRM, CANCEL = "ok:", "no:"
 
@@ -362,7 +369,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda. Cada tienda puede traer current_price (precio actual del catálogo con la fecha en que se revisó; es el precio de lista, no lo pagado) y cada grupo cheaper_at cuando otra tienda es al menos 5% más barata por kg/L/unidad que la última tienda donde compró: menciónalo con la fecha del precio. Para ofertas usa price_drops (productos que compra cuyo precio actual bajó al menos 10% frente al precio anterior de los últimos 60 días, o quedó por debajo del menor precio que pagó en 12 meses; indica qué regla se cumplió y no envíes avisos por tu cuenta)."
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda. Cada tienda puede traer current_price (precio actual del catálogo con la fecha en que se revisó; es el precio de lista, no lo pagado) y cada grupo cheaper_at cuando otra tienda es al menos 5% más barata por kg/L/unidad que la última tienda donde compró: menciónalo con la fecha del precio. Para ofertas usa price_drops (productos que compra cuyo precio actual bajó al menos 10% frente al precio anterior de los últimos 60 días, o quedó por debajo del menor precio que pagó en 12 meses; indica qué regla se cumplió y no envíes avisos por tu cuenta). Para sugerir qué comprar usa shopping_suggestions (productos comprados al menos 3 días distintos en 12 meses que ya toca recomprar: cantidad habitual, días desde la última compra y tienda más barata cheapest_store); no guardes ninguna lista."
                 + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),
@@ -528,6 +535,8 @@ class Bot:
                     text = REVIEW_PROMPT
                 elif command == "/ofertas":
                     text = OFFERS_PROMPT
+                elif command == "/lista":
+                    text = LIST_PROMPT
                 else:
                     if command == "/start":
                         answer = HELP_MESSAGE

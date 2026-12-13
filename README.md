@@ -254,6 +254,18 @@ least 5% cheaper. Ignored lines and credit notes never count as purchases.
 Results are capped at 50 with `has_more`. Nothing is pushed: the Telegram
 `/ofertas` command asks for this view on demand.
 
+`shopping_suggestions` (read-only) lists product groups the owner is due to buy
+again. It looks at groups bought on at least 3 distinct Costa Rica days
+(`SUGGESTION_MIN_PURCHASES`) in the last 12 months (`RECENT_PURCHASE_DAYS`;
+several purchases on one day count once, and Ignored, credit-note and fully
+credited lines never count). A group is due once the days since its last
+purchase reach 90% (`SUGGESTION_DUE_FRACTION`) of the median gap between its
+purchase days. Each suggestion has `typical_quantity` (median quantity bought),
+`days_since_last`, `median_gap_days` and `cheapest_store`: the `cheaper_at`
+hint from fresh Current prices, or `null`. Results are capped at 50 with
+`has_more`. No list is stored: the Telegram `/lista` command asks for it on
+demand.
+
 `semantic_search` finds purchases by meaning when keywords miss (for example,
 `lácteos` finds a matched "Leche entera"). It takes a required `query` and the
 same optional `from`, `to` and `store` filters, embeds the query in Python and
@@ -412,7 +424,7 @@ and can be configured for a different endpoint. Compose overrides it with
 `CARTIQ_MCP_URL=http://mcp:8000/mcp`.
 
 The bot remembers the last 10 messages per chat for up to 24 hours. Use
-`/start` for examples, `/ofertas` for products whose price dropped, `/nuevo` to clear the conversation and `/estado` to
+`/start` for examples, `/ofertas` for products whose price dropped, `/lista` for what is due to buy again, `/nuevo` to clear the conversation and `/estado` to
 check ingestion, unmatched lines, CABYS health, held Notas de Crédito and
 credit notes with excess credit. If the model fails or
 returns an empty response, the bot retries once and then uses `fallback_model`.

@@ -307,3 +307,23 @@ def test_ofertas_runs_the_price_drops_prompt_and_help_lists_it(db):
     assert "price_drops" in requests[0]["messages"][0]["content"]
     assert any("price_drops" == t["function"]["name"] for t in requests[0]["tools"])
     assert "/ofertas" in HELP_MESSAGE
+
+
+def test_lista_runs_the_shopping_suggestions_prompt_and_help_lists_it(db):
+    from cartiq.bot import HELP_MESSAGE
+
+    seed_invoice(db)
+    requests = []
+
+    async def run():
+        async with client(db) as session:
+            bot = make_bot(session, ignoring_llm(requests), recording_telegram([]), db)
+            await bot.handle_update(update("/lista"))
+
+    anyio.run(run)
+    assert "shopping_suggestions" in requests[0]["messages"][-1]["content"]
+    assert "shopping_suggestions" in requests[0]["messages"][0]["content"]
+    assert any(
+        t["function"]["name"] == "shopping_suggestions" for t in requests[0]["tools"]
+    )
+    assert "/lista" in HELP_MESSAGE
