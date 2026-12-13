@@ -17,8 +17,10 @@ through its Store's catalog adapter by its stored code:
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import psycopg
 
@@ -34,6 +36,38 @@ UNAVAILABLE_RECHECK_DAYS = 7
 BREAKAGE_NIGHTS = 3
 # Both adapters return Costa Rican colones; the store table records no currency.
 CATALOG_CURRENCY = "CRC"
+# Hints and deals use only prices checked this recently, never unavailable ones.
+FRESH_PRICE_DAYS = 3
+CHEAPER_AT_MIN_SAVING = Decimal("0.05")
+
+
+@dataclass(frozen=True)
+class Offer:
+    """A Store's current price per standard unit (kg, L or unit)."""
+
+    store: str
+    amount: Decimal
+    unit: str
+    currency: str
+
+
+def cheaper_at(baseline: Offer, others: Iterable[Offer]) -> Offer | None:
+    """The cheapest other Store at least 5% below the baseline, if any.
+
+    Only offers in the baseline's currency and standard unit are comparable.
+    """
+    limit = baseline.amount * (1 - CHEAPER_AT_MIN_SAVING)
+    best = None
+    for offer in others:
+        if (
+            offer.store != baseline.store
+            and offer.unit == baseline.unit
+            and offer.currency == baseline.currency
+            and offer.amount <= limit
+            and (best is None or offer.amount < best.amount)
+        ):
+            best = offer
+    return best
 
 
 def refresh_prices(

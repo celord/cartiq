@@ -1,9 +1,11 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import anyio
 import psycopg
 from test_mcp import client
+
+from cartiq.timezone import COSTA_RICA
 
 NOW = datetime(2026, 3, 4, 12, 0, tzinfo=UTC)
 CABYS = "2202000000000"
@@ -262,3 +264,133 @@ def test_pinned_line_counts_under_its_pinned_product(db):
     walmart = next(s for s in group["stores"] if s["store"] == "Walmart")
     assert walmart["lowest"]["unit_price"] == "900"
     assert walmart["lowest"]["date"] == "2026-02-22"
+
+
+def set_current(db, code, price, *, age_days=0, currency="CRC", unavailable=False):
+    """Give a seeded Catalog Product a refreshed price (as the daily job does)."""
+    checked = datetime.now(UTC) - timedelta(days=age_days)
+    with psycopg.connect(db) as conn:
+        [pid] = conn.execute(
+            "SELECT id FROM catalog_product WHERE code = %s", (code,)
+        ).fetchone()
+        conn.execute(
+            """UPDATE catalog_product SET latest_price = %s, price_checked_at = %s,
+                   unavailable_since = %s WHERE id = %s""",
+            (price, checked, checked if unavailable else None, pid),
+        )
+        conn.execute(
+            "INSERT INTO catalog_price VALUES (%s, %s, %s, %s)",
+            (pid, price, currency, checked),
+        )
+
+
+def stores_of(result):
+    [group] = result["groups"]
+    return group, {s["store"]: s for s in group["stores"]}
+
+
+def test_current_price_with_checked_date_and_no_hint_when_close(db):
+    seed(db)
+    set_current(db, "w-milk", "1000")  # 1000/L
+    set_current(db, "p-milk", "1980")  # 990/L: only 1% cheaper
+
+    group, stores = stores_of(compare(db, "leche"))
+
+    today = datetime.now(COSTA_RICA).date().isoformat()
+    assert stores["Walmart"]["current_price"] == {
+        "price": "1000",
+        "currency": "CRC",
+        "checked": today,
+        "price_per": {"amount": "1000.00000", "unit": "L"},
+    }
+    assert stores["PriceSmart"]["current_price"]["price"] == "1980"
+    assert "cheaper_at" not in group
+
+
+def test_cheaper_at_when_another_store_is_five_percent_cheaper(db):
+    seed(db)
+    ignore(db, f"{3:050d}")  # the 5 colones pricing error
+    set_current(db, "w-milk", "1000")
+    set_current(db, "p-milk", "1800")  # 900/L: 10% cheaper
+
+    group, _ = stores_of(compare(db, "leche"))
+
+    # The latest purchase was at PriceSmart (Feb 20 > Feb 10); Walmart is dearer.
+    assert "cheaper_at" not in group
+    set_current(db, "p-milk", "2200")  # 1100/L: Walmart now 9.1% cheaper
+    group, _ = stores_of(compare(db, "leche"))
+    assert group["cheaper_at"] == {
+        "store": "Walmart",
+        "price_per": {"amount": "1000.00000", "unit": "L"},
+        "currency": "CRC",
+        "than_store": "PriceSmart",
+        "saving_percent": "9.1",
+    }
+
+
+def test_stale_or_unavailable_prices_are_left_out(db):
+    seed(db)
+    set_current(db, "w-milk", "1000", age_days=4)
+    set_current(db, "p-milk", "1000", unavailable=True)
+
+    group, stores = stores_of(compare(db, "leche"))
+
+    assert "current_price" not in stores["Walmart"]
+    assert "current_price" not in stores["PriceSmart"]
+    assert "cheaper_at" not in group
+
+
+def test_no_hint_across_currencies(db):
+    seed(db)
+    set_current(db, "w-milk", "1", currency="USD")
+    set_current(db, "p-milk", "2200")
+
+    group, stores = stores_of(compare(db, "leche"))
+
+    assert stores["Walmart"]["current_price"]["currency"] == "USD"
+    assert "cheaper_at" not in group
+
+
+def test_store_with_only_a_current_price_is_listed(db):
+    seed(db)
+    ignore(db, f"{3:050d}")
+    with psycopg.connect(db) as conn:
+        conn.execute("INSERT INTO store (id, name) VALUES ('mas', 'MasxMenos')")
+        [canon] = conn.execute(
+            "SELECT canonical_product_id FROM catalog_product WHERE code='w-milk'"
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, size,
+                   canonical_product_id, fetched_at)
+               VALUES ('mas', 'm-milk', 'Leche', '1 L', %s, %s)""",
+            (canon, NOW),
+        )
+    set_current(db, "p-milk", "2200")
+    set_current(db, "m-milk", "900")
+
+    group, stores = stores_of(compare(db, "leche"))
+
+    assert stores["MasxMenos"]["current_price"]["price"] == "900"
+    assert "latest" not in stores["MasxMenos"]
+    assert group["cross_store"] is True  # purchases only: still two Stores
+    assert group["cheaper_at"]["store"] == "MasxMenos"
+
+
+def test_cheaper_at_function():
+    from decimal import Decimal
+
+    from cartiq.prices import Offer, cheaper_at
+
+    base = Offer("A", Decimal(100), "kg", "CRC")
+    assert cheaper_at(base, [Offer("B", Decimal(95), "kg", "CRC")]).store == "B"
+    assert cheaper_at(base, [Offer("B", Decimal("95.01"), "kg", "CRC")]) is None
+    assert cheaper_at(base, [Offer("B", Decimal(1), "L", "CRC")]) is None
+    assert cheaper_at(base, [Offer("B", Decimal(1), "kg", "USD")]) is None
+    best = cheaper_at(
+        base,
+        [
+            Offer("B", Decimal(90), "kg", "CRC"),
+            Offer("C", Decimal(80), "kg", "CRC"),
+        ],
+    )
+    assert best.store == "C"

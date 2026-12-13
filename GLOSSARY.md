@@ -33,3 +33,7 @@
 **Unavailable** — A Catalog Product its Store no longer lists; it keeps its last price and is re-checked weekly instead of daily.
 
 **Price history** — The `catalog_price` rows of a Catalog Product, one per observed price change; append-only by convention. The product's `latest_price` caches the newest price and `fetched_at` records the last successful price observation.
+
+**Current price** — A Catalog Product's refreshed `latest_price`, shown by `compare_prices` with the date it was checked; omitted when the product is Unavailable or the price is more than 3 days old.
+
+**Cheaper-at hint** — The `cheaper_at` field of a `compare_prices` group: another Store whose Current price per kg, L or unit (same currency) is at least 5% below that of the Store the owner last bought at.

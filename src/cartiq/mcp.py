@@ -26,6 +26,7 @@ from cartiq.embeddings import EmbeddingClient, EmbeddingError
 from cartiq.fallback import MIN_SIMILARITY, nearest_candidates
 from cartiq.grouping import parse_size
 from cartiq.pipeline import NOT_IGNORED
+from cartiq.prices import FRESH_PRICE_DAYS, Offer, cheaper_at
 from cartiq.sql_security import validate_select
 from cartiq.timezone import COSTA_RICA
 
@@ -104,6 +105,28 @@ def price_per_standard_unit(price: Decimal, size: str | None) -> dict | None:
     label, scale = _STANDARD_UNITS.get(unit, ("unit", Decimal(1)))
     per = (price * scale / amount).quantize(Decimal("0.00001"))
     return {"amount": str(per), "unit": label}
+
+
+def _cheaper_hint(stores: dict, offers: list[Offer]) -> dict | None:
+    """cheaper_at for a group, against the Store the owner last bought at."""
+    bought = [s for s in stores.values() if "latest" in s]
+    if not bought:
+        return None
+    last = max(bought, key=lambda s: s["latest"]["date"])["store"]
+    baseline = next((o for o in offers if o.store == last), None)
+    if baseline is None:
+        return None
+    best = cheaper_at(baseline, offers)
+    if best is None:
+        return None
+    saving = ((1 - best.amount / baseline.amount) * 100).quantize(Decimal("0.1"))
+    return {
+        "store": best.store,
+        "price_per": {"amount": str(best.amount), "unit": best.unit},
+        "currency": best.currency,
+        "than_store": baseline.store,
+        "saving_percent": str(saving),
+    }
 
 
 def with_from_alias(function):
@@ -444,6 +467,10 @@ def create_app(
         per kg, L or unit when the product's size is known. cross_store is true
         when the owner bought the group at more than one Store. Ignored lines
         are excluded; a Store filter only selects which groups are found.
+        Each Store may also carry current_price (the catalog's price, with the
+        date it was checked, omitted if older than 3 days or unavailable), and
+        a group cheaper_at when another Store's current price is at least 5%
+        lower per kg, L or unit than that of the Store last bought at.
         """
         keyword = query.strip()
         if not keyword:
@@ -485,6 +512,21 @@ def create_app(
                 ),
                 (owner, *(keyword,) * 4, store, store, owner),
             ).fetchall()
+            current = conn.execute(
+                sql.SQL("""SELECT {group}, s.name, p.latest_price, p.size,
+                          (p.price_checked_at AT TIME ZONE {tz})::date,
+                          (SELECT h.currency FROM catalog_price h
+                           WHERE h.catalog_product_id = p.id
+                           ORDER BY h.observed_at DESC LIMIT 1)
+                   FROM catalog_product p JOIN store s ON s.id = p.store_id
+                   WHERE {group} = ANY(%s) AND p.unavailable_since IS NULL
+                     AND p.latest_price IS NOT NULL
+                     AND p.price_checked_at >= now() - make_interval(days => %s)
+                   ORDER BY p.id""").format(
+                    group=PRODUCT_GROUP, tz=sql.Literal(COSTA_RICA.key)
+                ),
+                ([row[0] for row in rows], FRESH_PRICE_DAYS),
+            ).fetchall()
         groups: dict[str, dict] = {}
         for key, name, store_name, day, price, currency, size in rows:
             entry = {"date": str(day), "unit_price": str(price), "currency": currency}
@@ -501,17 +543,43 @@ def create_app(
                 seen["lowest"]["unit_price"]
             ):
                 seen["lowest"] = entry
+        offers: dict[str, list[Offer]] = {}
+        for key, store_name, price, size, checked, currency in current:
+            if key not in groups or currency is None:
+                continue
+            entry = {
+                "price": str(price),
+                "currency": currency,
+                "checked": str(checked),
+            }
+            per = price_per_standard_unit(price, size)
+            if per is not None:
+                entry["price_per"] = per
+                offers.setdefault(key, []).append(
+                    Offer(store_name, Decimal(per["amount"]), per["unit"], currency)
+                )
+            stores = groups[key]["stores"]
+            seen = stores.setdefault((store_name, currency), {"store": store_name})
+            seen["current_price"] = entry
         ordered = sorted(groups.items(), key=lambda item: item[0])
+        result = []
+        for key, group in ordered[:50]:
+            item = {
+                "product_group": key,
+                "name": group["name"],
+                # Purchases only: a Store with just a current price doesn't count.
+                "cross_store": len(
+                    {n for (n, _), s in group["stores"].items() if "latest" in s}
+                )
+                > 1,
+                "stores": list(group["stores"].values()),
+            }
+            hint = _cheaper_hint(group["stores"], offers.get(key, []))
+            if hint:
+                item["cheaper_at"] = hint
+            result.append(item)
         return {
-            "groups": [
-                {
-                    "product_group": key,
-                    "name": group["name"],
-                    "cross_store": len({name for name, _ in group["stores"]}) > 1,
-                    "stores": list(group["stores"].values()),
-                }
-                for key, group in ordered[:50]
-            ],
+            "groups": result,
             "has_more": len(ordered) > 50,
         }
 

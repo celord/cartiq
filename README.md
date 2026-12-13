@@ -226,9 +226,20 @@ found. Each group (`product_group`, `name`) lists, per Store, the `latest` and
 Product's size parses (`kg`, `g`, `L`, `ml`, units), a `price_per` price per
 1 kg, 1 L or unit, computed per line from that line's own Catalog Product size (so one Store may show it while another does not); it is omitted otherwise. A Store with purchases in several currencies gets one entry per currency, never mixed. `cross_store` is true when the
 group was bought at more than one Store; an ungrouped product reports
-`false` with its single-Store prices. Prices come only from the owner's
+`false` with its single-Store prices. `latest` and `lowest` come only from the owner's
 Invoice Lines (ignored lines are excluded, pinned lines count with their pinned
-product), never from cached catalog prices. At most 50 groups, with `has_more`.
+product). Each Store entry may also carry `current_price` (`price`, `currency`,
+`checked` date, and `price_per` when the size parses): the catalog price kept
+fresh by the daily price refresh, so it is a list price, not what was paid. It is
+left out when the product is Unavailable or was last checked more than 3 days
+ago (`FRESH_PRICE_DAYS`). A Store with only a current price (the owner never
+bought the group there) still appears, without `latest`/`lowest`. A group gets
+`cheaper_at` (`store`, `price_per`, `currency`, `than_store`, `saving_percent`)
+when another Store's current price is at least 5% lower per kg, L or unit
+(`CHEAPER_AT_MIN_SAVING`) than that of the Store last bought at; only prices in
+the same currency and unit are compared. The logic is the pure
+`cartiq.prices.cheaper_at`, reused by later recommendation tools. This amends
+#38 decision 5 (paid-only) as decided in ADR-0004. At most 50 groups, with `has_more`.
 
 `semantic_search` finds purchases by meaning when keywords miss (for example,
 `lácteos` finds a matched "Leche entera"). It takes a required `query` and the

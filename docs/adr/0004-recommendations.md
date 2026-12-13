@@ -39,6 +39,10 @@ per-group `cheaper_at` when another Store's current price is at least 5% lower p
 unit. This amends #38 decision 5 ("paid-only"): refreshed prices are now trustworthy enough to
 show, labelled with their date.
 
+Implemented in #50: a price counts only if checked within 3 days and not Unavailable; the
+baseline is the Store the owner last bought at, and the comparison logic is the pure
+`cartiq.prices.cheaper_at`, reused by `price_drops` and `shopping_suggestions`.
+
 ### Deals (on demand only, no pushes)
 
 - A product the user buys is a deal when its current catalog price is at least 10% below the
