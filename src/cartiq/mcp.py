@@ -29,6 +29,7 @@ from cartiq.fallback import MIN_SIMILARITY, nearest_candidates
 from cartiq.grouping import parse_size
 from cartiq.pipeline import NOT_IGNORED
 from cartiq.prices import (
+    CATALOG_CURRENCY,
     FRESH_PRICE_DAYS,
     PRICE_DROP_MIN_DROP,
     PRICE_DROP_WINDOW_DAYS,
@@ -118,13 +119,27 @@ def price_per_standard_unit(price: Decimal, size: str | None) -> dict | None:
     return {"amount": str(per), "unit": label}
 
 
-def _cheaper_hint(stores: dict, offers: list[Offer]) -> dict | None:
-    """cheaper_at for a group, against the Store the owner last bought at."""
+def _baseline_offer(stores: dict, offers: list[Offer]) -> Offer | None:
+    """The Store the owner last bought at, as its lowest current offer per
+    standard unit in the currency (and unit, when known) last paid."""
     bought = [s for s in stores.values() if "latest" in s]
     if not bought:
         return None
-    last = max(bought, key=lambda s: s["latest"]["date"])["store"]
-    baseline = next((o for o in offers if o.store == last), None)
+    last = max(bought, key=lambda s: s["latest"]["date"])
+    unit = (last["latest"].get("price_per") or {}).get("unit")
+    at_store = [
+        o
+        for o in offers
+        if o.store == last["store"]
+        and o.currency == last["latest"]["currency"]
+        and unit in (None, o.unit)
+    ]
+    return min(at_store, key=lambda o: (o.unit, o.amount), default=None)
+
+
+def _cheaper_hint(stores: dict, offers: list[Offer]) -> dict | None:
+    """cheaper_at for a group, against the Store the owner last bought at."""
+    baseline = _baseline_offer(stores, offers)
     if baseline is None:
         return None
     best = cheaper_at(baseline, offers)
@@ -137,6 +152,22 @@ def _cheaper_hint(stores: dict, offers: list[Offer]) -> dict | None:
         "currency": best.currency,
         "than_store": baseline.store,
         "saving_percent": str(saving),
+    }
+
+
+def _cheapest_store(stores: dict, offers: list[Offer]) -> dict | None:
+    """The cheaper_at hint, or the last-bought Store itself (no saving) when it
+    is already the cheapest; None without a fresh offer there."""
+    hint = _cheaper_hint(stores, offers)
+    if hint is not None:
+        return hint
+    baseline = _baseline_offer(stores, offers)
+    if baseline is None:
+        return None
+    return {
+        "store": baseline.store,
+        "price_per": {"amount": str(baseline.amount), "unit": baseline.unit},
+        "currency": baseline.currency,
     }
 
 
@@ -166,7 +197,7 @@ def current_prices(conn, group_keys: list[str]) -> list[dict]:
     """Fresh, available catalog prices for the products of the given groups.
 
     Each: product id, group key, store, price, currency (of the newest price
-    observation), checked date and price_per when the size parses.
+    observation, else the catalog's), checked date and price_per when the size parses.
     """
     rows = conn.execute(
         sql.SQL("""SELECT {group}, s.name, p.latest_price, p.size,
@@ -189,12 +220,11 @@ def current_prices(conn, group_keys: list[str]) -> list[dict]:
             "key": key,
             "store": store_name,
             "price": price,
-            "currency": currency,
+            "currency": currency or CATALOG_CURRENCY,
             "checked": str(checked),
             "per": price_per_standard_unit(price, size),
         }
         for key, store_name, price, size, checked, currency, product_id in rows
-        if currency is not None
     ]
 
 
@@ -673,8 +703,9 @@ def create_app(
         """Products the owner buys whose current catalog price is a deal.
 
         A drop fires when the current price (checked within 3 days, product
-        not unavailable) is at least 10% below the previous recorded price in
-        the last 60 days (rule price_drop), or below the lowest unit price the
+        not unavailable) is at least 10% below the price recorded before it,
+        however old, when that change was observed in the last 60 days (rule
+        price_drop), or below the lowest unit price the
         owner paid in the last 12 months (rule below_lowest_paid). Prices are
         compared per kg, L or unit when sizes parse, in the same currency only.
         Ignored lines and credit notes are excluded. Each drop lists the rules
@@ -688,16 +719,22 @@ def create_app(
             candidates = [c for c in current if c["id"] in bought]
             history = conn.execute(
                 """SELECT catalog_product_id, price, currency,
-                          (observed_at AT TIME ZONE %s)::date
-                   FROM catalog_price
-                   WHERE catalog_product_id = ANY(%s)
-                     AND observed_at >= now() - make_interval(days => %s)
+                          (observed_at AT TIME ZONE %s)::date,
+                          observed_at >= now() - make_interval(days => %s)
+                   FROM (SELECT *, row_number() OVER (
+                             PARTITION BY catalog_product_id
+                             ORDER BY observed_at DESC) AS n
+                         FROM catalog_price
+                         WHERE catalog_product_id = ANY(%s)) h
+                   WHERE n <= 2
                    ORDER BY catalog_product_id, observed_at DESC""",
-                (COSTA_RICA.key, [c["id"] for c in candidates], PRICE_DROP_WINDOW_DAYS),
+                (COSTA_RICA.key, PRICE_DROP_WINDOW_DAYS, [c["id"] for c in candidates]),
             ).fetchall()
         newest_first: dict[int, list] = {}
-        for product_id, price, currency, day in history:
-            newest_first.setdefault(product_id, []).append((price, currency, day))
+        for product_id, price, currency, day, recent in history:
+            newest_first.setdefault(product_id, []).append(
+                (price, currency, day, recent)
+            )
         groups = summarize_purchases(rows)
         offers = offers_by_group(current)
 
@@ -713,9 +750,13 @@ def create_app(
             rules = []
             observations = newest_first.get(c["id"], [])
             if len(observations) >= 2:
-                previous, previous_currency, previous_day = observations[1]
-                if previous_currency == c["currency"] and c["price"] <= previous * (
-                    1 - PRICE_DROP_MIN_DROP
+                newest_price, newest_currency, _, recent = observations[0]
+                previous, previous_currency, previous_day, _ = observations[1]
+                if (
+                    recent
+                    and newest_price == c["price"]
+                    and newest_currency == c["currency"] == previous_currency
+                    and c["price"] <= previous * (1 - PRICE_DROP_MIN_DROP)
                 ):
                     drop = (1 - c["price"] / previous) * 100
                     rules.append(
@@ -776,7 +817,8 @@ def create_app(
         90% of the median gap between its purchase days. Each suggestion has the
         typical quantity (median quantity bought), days_since_last,
         median_gap_days and cheapest_store: the cheaper_at hint from fresh
-        current prices (null when none applies). Nothing is persisted.
+        current prices (the last-bought Store itself, without a saving, when it is
+        already cheapest; null without fresh offers there). Nothing is persisted.
         """
         with read_only_connection() as conn:
             rows = recent_purchases(conn, owner)
@@ -785,11 +827,12 @@ def create_app(
         offers = offers_by_group(current)
         groups = summarize_purchases(rows)
         days: dict[str, set[date]] = {}
-        quantities: dict[str, list[Decimal]] = {}
+        per_day: dict[str, dict[date, Decimal]] = {}
         for row in rows:
             key, day, quantity = row[0], row[3], row[8]
             days.setdefault(key, set()).add(day)
-            quantities.setdefault(key, []).append(quantity)
+            totals = per_day.setdefault(key, {})
+            totals[day] = totals.get(day, Decimal(0)) + quantity
         due = []
         for key, group_days in days.items():
             if len(group_days) < SUGGESTION_MIN_PURCHASES:
@@ -803,10 +846,10 @@ def create_app(
                 {
                     "product_group": key,
                     "name": groups[key]["name"],
-                    "typical_quantity": f"{median(quantities[key]).normalize():f}",
+                    "typical_quantity": f"{median(per_day[key].values()).normalize():f}",
                     "days_since_last": since_last,
                     "median_gap_days": f"{median_gap.normalize():f}",
-                    "cheapest_store": _cheaper_hint(
+                    "cheapest_store": _cheapest_store(
                         groups[key]["stores"], offers.get(key, [])
                     ),
                 }

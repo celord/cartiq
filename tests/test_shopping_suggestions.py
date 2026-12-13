@@ -174,3 +174,52 @@ def test_days_are_counted_in_costa_rica_time(db):
     # Local day is today-10, so 10 days since last; gaps 10 and 10... first
     # purchase at -30 and second at -20 local, third at -10 local.
     assert item["days_since_last"] == 10
+
+
+def add_walmart_size(db, code, size):
+    with psycopg.connect(db) as conn:
+        [canonical] = conn.execute(
+            "SELECT canonical_product_id FROM catalog_product WHERE code = 'w-milk'"
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO catalog_product (store_id, code, name, size,
+                   canonical_product_id, fetched_at)
+               VALUES ('walmart', %s, 'Leche Grande', %s, %s, now())""",
+            (code, size, canonical),
+        )
+
+
+def test_hint_baseline_is_the_lowest_offer_at_the_last_store(db):
+    seed(db, [(29, 1), (19, 1), (9, 1)])
+    add_walmart_size(db, "w-big", "2 L")
+    observe(db, "w-milk", "1000")  # 1000/L, first by row order
+    observe(db, "w-big", "1800")  # 900/L: Walmart's lowest
+    observe(db, "p-milk", "920")  # 8% below 1000/L but dearer than 900/L
+
+    [item] = suggestions(db)["suggestions"]
+
+    assert item["cheapest_store"]["store"] == "Walmart"
+    assert item["cheapest_store"]["price_per"] == {"amount": "900.00000", "unit": "L"}
+
+
+def test_cheapest_store_is_the_last_store_when_it_is_already_cheapest(db):
+    seed(db, [(29, 1), (19, 1), (9, 1)])
+    observe(db, "w-milk", "800")
+    observe(db, "p-milk", "1000")
+
+    [item] = suggestions(db)["suggestions"]
+
+    assert item["cheapest_store"] == {
+        "store": "Walmart",
+        "price_per": {"amount": "800.00000", "unit": "L"},
+        "currency": "CRC",
+    }
+
+
+def test_typical_quantity_sums_each_purchase_day(db):
+    # Days: 3 + 3 (two lines on one day) = 6, then 2, then 4: median 4.
+    seed(db, [(30, 3), (30, 3), (20, 2), (10, 4)])
+
+    [item] = suggestions(db)["suggestions"]
+
+    assert item["typical_quantity"] == "4"

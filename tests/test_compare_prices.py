@@ -376,6 +376,19 @@ def test_store_with_only_a_current_price_is_listed(db):
     assert group["cheaper_at"]["store"] == "MasxMenos"
 
 
+def test_product_without_price_history_is_priced_in_catalog_currency(db):
+    seed(db)
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            """UPDATE catalog_product SET latest_price = 1000, price_checked_at = now()
+               WHERE code = 'w-milk'"""
+        )
+
+    _, stores = stores_of(compare(db, "leche"))
+
+    assert stores["Walmart"]["current_price"]["currency"] == "CRC"
+
+
 def test_cheaper_at_function():
     from decimal import Decimal
 

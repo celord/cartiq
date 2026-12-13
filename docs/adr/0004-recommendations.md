@@ -46,7 +46,7 @@ baseline is the Store the owner last bought at, and the comparison logic is the 
 ### Deals (on demand only, no pushes)
 
 - A product the user buys is a deal when its current catalog price is at least 10% below the
-  previous price recorded in the last 60 days, **or** below the lowest unit price the user paid
+  previous recorded price (however old) when that change was observed in the last 60 days, **or** below the lowest unit price the user paid
   in 12 months.
 - Prices are compared per kg, L or unit when sizes parse, in the same currency only, using only
   prices checked in the last 3 days.

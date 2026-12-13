@@ -110,11 +110,44 @@ def test_small_drop_above_lowest_paid_is_not_a_drop(db):
     assert drops(db)["drops"] == []
 
 
-def test_previous_price_older_than_60_days_does_not_count(db):
+def refresh_check(db, code):
+    """The daily job re-checked the price today without it changing."""
+    with psycopg.connect(db) as conn:
+        conn.execute(
+            "UPDATE catalog_product SET price_checked_at = now() WHERE code = %s",
+            (code,),
+        )
+
+
+def test_previous_price_older_than_the_window_still_counts(db):
+    seed(db)
+    settle(db)
+    observe(db, "w-milk", "2000", days_ago=70)  # sat there for 70 days
+    observe(db, "w-milk", "1500", days_ago=1)  # dropped yesterday
+
+    rule = rules_of(only(drops(db)))["price_drop"]
+
+    assert rule["previous_price"] == "2000"
+    assert rule["drop_percent"] == "25.0"
+
+
+def test_drop_observed_before_the_window_is_not_a_deal(db):
     seed(db)
     settle(db)
     observe(db, "w-milk", "2000", days_ago=90)
-    observe(db, "w-milk", "1500", days_ago=10)  # first in window; no previous in it
+    observe(db, "w-milk", "1500", days_ago=70)  # dropped long ago
+    refresh_check(db, "w-milk")  # still checked today, price unchanged
+
+    assert drops(db)["drops"] == []
+
+
+def test_newest_observation_must_be_the_current_price(db):
+    seed(db)
+    settle(db)
+    observe(db, "w-milk", "2000", days_ago=20)
+    observe(db, "w-milk", "1500", days_ago=10)
+    with psycopg.connect(db) as conn:
+        conn.execute("UPDATE catalog_product SET latest_price = 1400")
 
     assert drops(db)["drops"] == []
 

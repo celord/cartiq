@@ -245,12 +245,14 @@ the same currency and unit are compared. The logic is the pure
 current catalog price is a deal. Only a Current price counts (checked within
 3 days, `FRESH_PRICE_DAYS`, and not Unavailable), compared in the same currency
 and per kg, L or unit when sizes parse. Each drop carries the rules that fired:
-`price_drop` (at least 10% below the previous recorded price within the last
-60 days: `PRICE_DROP_MIN_DROP`, `PRICE_DROP_WINDOW_DAYS`) with `previous_price`
-and `drop_percent`, and `below_lowest_paid` (below the lowest unit price paid
+`price_drop` (the newest observation, equal to the current price and observed
+within the last 60 days, is at least 10% below the one before it, however old:
+`PRICE_DROP_MIN_DROP`, `PRICE_DROP_WINDOW_DAYS`) with `previous_price` and
+`drop_percent`, and `below_lowest_paid` (below the lowest unit price paid
 for the product group in the last 12 months, `RECENT_PURCHASE_DAYS`) with the
 `lowest_paid` purchase. It also carries `cheaper_at` when another Store is at
-least 5% cheaper. Ignored lines and credit notes never count as purchases.
+least 5% cheaper (the baseline is the Store last bought at, at its lowest current
+per-unit offer). Ignored lines and credit notes never count as purchases.
 Results are capped at 50 with `has_more`. Nothing is pushed: the Telegram
 `/ofertas` command asks for this view on demand.
 
@@ -260,9 +262,10 @@ again. It looks at groups bought on at least 3 distinct Costa Rica days
 several purchases on one day count once, and Ignored, credit-note and fully
 credited lines never count). A group is due once the days since its last
 purchase reach 90% (`SUGGESTION_DUE_FRACTION`) of the median gap between its
-purchase days. Each suggestion has `typical_quantity` (median quantity bought),
+purchase days. Each suggestion has `typical_quantity` (median of the quantity bought per purchase day),
 `days_since_last`, `median_gap_days` and `cheapest_store`: the `cheaper_at`
-hint from fresh Current prices, or `null`. Results are capped at 50 with
+hint from fresh Current prices, else the last-bought Store with its price per
+unit and no saving when it is already cheapest, or `null` without fresh offers. Results are capped at 50 with
 `has_more`. No list is stored: the Telegram `/lista` command asks for it on
 demand.
 
