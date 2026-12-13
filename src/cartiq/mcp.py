@@ -26,7 +26,14 @@ from cartiq.embeddings import EmbeddingClient, EmbeddingError
 from cartiq.fallback import MIN_SIMILARITY, nearest_candidates
 from cartiq.grouping import parse_size
 from cartiq.pipeline import NOT_IGNORED
-from cartiq.prices import FRESH_PRICE_DAYS, Offer, cheaper_at
+from cartiq.prices import (
+    FRESH_PRICE_DAYS,
+    PRICE_DROP_MIN_DROP,
+    PRICE_DROP_WINDOW_DAYS,
+    RECENT_PURCHASE_DAYS,
+    Offer,
+    cheaper_at,
+)
 from cartiq.sql_security import validate_select
 from cartiq.timezone import COSTA_RICA
 
@@ -127,6 +134,90 @@ def _cheaper_hint(stores: dict, offers: list[Offer]) -> dict | None:
         "than_store": baseline.store,
         "saving_percent": str(saving),
     }
+
+
+def summarize_purchases(rows) -> dict[str, dict]:
+    """Group purchase rows (oldest first) into product groups with, per Store
+    and currency, the latest and lowest unit price paid."""
+    groups: dict[str, dict] = {}
+    for key, name, store_name, day, price, currency, size, *_ in rows:
+        entry = {"date": str(day), "unit_price": str(price), "currency": currency}
+        per = price_per_standard_unit(price, size)
+        if per is not None:
+            entry["price_per"] = per
+        stores = groups.setdefault(key, {"name": name, "stores": {}})["stores"]
+        # A Store's currencies are never mixed: each gets its own summary.
+        seen = stores.setdefault((store_name, currency), {"store": store_name})
+        # Rows arrive oldest first: the last is the latest, and a tie on
+        # price goes to the more recent purchase.
+        seen["latest"] = entry
+        if "lowest" not in seen or Decimal(entry["unit_price"]) <= Decimal(
+            seen["lowest"]["unit_price"]
+        ):
+            seen["lowest"] = entry
+    return groups
+
+
+def current_prices(conn, group_keys: list[str]) -> list[dict]:
+    """Fresh, available catalog prices for the products of the given groups.
+
+    Each: product id, group key, store, price, currency (of the newest price
+    observation), checked date and price_per when the size parses.
+    """
+    rows = conn.execute(
+        sql.SQL("""SELECT {group}, s.name, p.latest_price, p.size,
+                  (p.price_checked_at AT TIME ZONE {tz})::date,
+                  (SELECT h.currency FROM catalog_price h
+                   WHERE h.catalog_product_id = p.id
+                   ORDER BY h.observed_at DESC LIMIT 1), p.id
+           FROM catalog_product p JOIN store s ON s.id = p.store_id
+           WHERE {group} = ANY(%s) AND p.unavailable_since IS NULL
+             AND p.latest_price IS NOT NULL
+             AND p.price_checked_at >= now() - make_interval(days => %s)
+           ORDER BY p.id""").format(
+            group=PRODUCT_GROUP, tz=sql.Literal(COSTA_RICA.key)
+        ),
+        (group_keys, FRESH_PRICE_DAYS),
+    ).fetchall()
+    return [
+        {
+            "id": product_id,
+            "key": key,
+            "store": store_name,
+            "price": price,
+            "currency": currency,
+            "checked": str(checked),
+            "per": price_per_standard_unit(price, size),
+        }
+        for key, store_name, price, size, checked, currency, product_id in rows
+        if currency is not None
+    ]
+
+
+def current_price_entry(current: dict) -> dict:
+    entry = {
+        "price": str(current["price"]),
+        "currency": current["currency"],
+        "checked": current["checked"],
+    }
+    if current["per"] is not None:
+        entry["price_per"] = current["per"]
+    return entry
+
+
+def offers_by_group(current: list[dict]) -> dict[str, list[Offer]]:
+    offers: dict[str, list[Offer]] = {}
+    for c in current:
+        if c["per"] is not None:
+            offers.setdefault(c["key"], []).append(
+                Offer(
+                    c["store"],
+                    Decimal(c["per"]["amount"]),
+                    c["per"]["unit"],
+                    c["currency"],
+                )
+            )
+    return offers
 
 
 def with_from_alias(function):
@@ -512,55 +603,13 @@ def create_app(
                 ),
                 (owner, *(keyword,) * 4, store, store, owner),
             ).fetchall()
-            current = conn.execute(
-                sql.SQL("""SELECT {group}, s.name, p.latest_price, p.size,
-                          (p.price_checked_at AT TIME ZONE {tz})::date,
-                          (SELECT h.currency FROM catalog_price h
-                           WHERE h.catalog_product_id = p.id
-                           ORDER BY h.observed_at DESC LIMIT 1)
-                   FROM catalog_product p JOIN store s ON s.id = p.store_id
-                   WHERE {group} = ANY(%s) AND p.unavailable_since IS NULL
-                     AND p.latest_price IS NOT NULL
-                     AND p.price_checked_at >= now() - make_interval(days => %s)
-                   ORDER BY p.id""").format(
-                    group=PRODUCT_GROUP, tz=sql.Literal(COSTA_RICA.key)
-                ),
-                ([row[0] for row in rows], FRESH_PRICE_DAYS),
-            ).fetchall()
-        groups: dict[str, dict] = {}
-        for key, name, store_name, day, price, currency, size in rows:
-            entry = {"date": str(day), "unit_price": str(price), "currency": currency}
-            per = price_per_standard_unit(price, size)
-            if per is not None:
-                entry["price_per"] = per
-            stores = groups.setdefault(key, {"name": name, "stores": {}})["stores"]
-            # A Store's currencies are never mixed: each gets its own summary.
-            seen = stores.setdefault((store_name, currency), {"store": store_name})
-            # Rows arrive oldest first: the last is the latest, and a tie on
-            # price goes to the more recent purchase.
-            seen["latest"] = entry
-            if "lowest" not in seen or Decimal(entry["unit_price"]) <= Decimal(
-                seen["lowest"]["unit_price"]
-            ):
-                seen["lowest"] = entry
-        offers: dict[str, list[Offer]] = {}
-        for key, store_name, price, size, checked, currency in current:
-            if key not in groups or currency is None:
-                continue
-            entry = {
-                "price": str(price),
-                "currency": currency,
-                "checked": str(checked),
-            }
-            per = price_per_standard_unit(price, size)
-            if per is not None:
-                entry["price_per"] = per
-                offers.setdefault(key, []).append(
-                    Offer(store_name, Decimal(per["amount"]), per["unit"], currency)
-                )
-            stores = groups[key]["stores"]
-            seen = stores.setdefault((store_name, currency), {"store": store_name})
-            seen["current_price"] = entry
+            current = current_prices(conn, list({row[0] for row in rows}))
+        groups = summarize_purchases(rows)
+        for c in current:
+            stores = groups[c["key"]]["stores"]
+            seen = stores.setdefault((c["store"], c["currency"]), {"store": c["store"]})
+            seen["current_price"] = current_price_entry(c)
+        offers = offers_by_group(current)
         ordered = sorted(groups.items(), key=lambda item: item[0])
         result = []
         for key, group in ordered[:50]:
@@ -585,6 +634,124 @@ def create_app(
 
     server.add_tool(
         compare_prices,
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    )
+
+    def price_drops() -> dict:
+        """Products the owner buys whose current catalog price is a deal.
+
+        A drop fires when the current price (checked within 3 days, product
+        not unavailable) is at least 10% below the previous recorded price in
+        the last 60 days (rule price_drop), or below the lowest unit price the
+        owner paid in the last 12 months (rule below_lowest_paid). Prices are
+        compared per kg, L or unit when sizes parse, in the same currency only.
+        Ignored lines and credit notes are excluded. Each drop lists the rules
+        that fired and a cheaper_at hint when another Store's current price is
+        at least 5% lower than that of the Store last bought at.
+        """
+        with read_only_connection() as conn:
+            rows = conn.execute(
+                sql.SQL("""SELECT {group}, {name}, s.name, {local_date},
+                          l.unit_price, i.currency, p.size, p.id
+                   FROM invoice_line l
+                   JOIN invoice i ON i.id = l.invoice_id
+                   JOIN store s ON s.id = i.store_id
+                   JOIN product_match m USING (invoice_id, line_number)
+                   JOIN catalog_product p ON p.id = m.catalog_product_id
+                   WHERE i.owner = %s AND {not_ignored} AND {not_credit}
+                     AND {credit} < l.line_total
+                     AND i.issued_at >= now() - make_interval(days => %s)
+                   ORDER BY i.issued_at, i.id, l.line_number""").format(
+                    group=PRODUCT_GROUP,
+                    name=GROUP_EXPRESSIONS["product"],
+                    local_date=LOCAL_DATE,
+                    not_ignored=sql.SQL(NOT_IGNORED),
+                    not_credit=NOT_CREDIT,
+                    credit=CREDIT,
+                ),
+                (owner, RECENT_PURCHASE_DAYS),
+            ).fetchall()
+            current = current_prices(conn, list({row[0] for row in rows}))
+            bought = {row[7] for row in rows}
+            candidates = [c for c in current if c["id"] in bought]
+            history = conn.execute(
+                """SELECT catalog_product_id, price, currency,
+                          (observed_at AT TIME ZONE %s)::date
+                   FROM catalog_price
+                   WHERE catalog_product_id = ANY(%s)
+                     AND observed_at >= now() - make_interval(days => %s)
+                   ORDER BY catalog_product_id, observed_at DESC""",
+                (COSTA_RICA.key, [c["id"] for c in candidates], PRICE_DROP_WINDOW_DAYS),
+            ).fetchall()
+        newest_first: dict[int, list] = {}
+        for product_id, price, currency, day in history:
+            newest_first.setdefault(product_id, []).append((price, currency, day))
+        groups = summarize_purchases(rows)
+        offers = offers_by_group(current)
+
+        def comparable(price, size, product_id):
+            # Per kg/L/unit when the size parses, else only the same product.
+            per = price_per_standard_unit(price, size)
+            if per is None:
+                return f"p{product_id}", price
+            return per["unit"], Decimal(per["amount"])
+
+        drops = []
+        for c in sorted(candidates, key=lambda c: (c["key"], c["id"])):
+            rules = []
+            observations = newest_first.get(c["id"], [])
+            if len(observations) >= 2:
+                previous, previous_currency, previous_day = observations[1]
+                if previous_currency == c["currency"] and c["price"] <= previous * (
+                    1 - PRICE_DROP_MIN_DROP
+                ):
+                    drop = (1 - c["price"] / previous) * 100
+                    rules.append(
+                        {
+                            "rule": "price_drop",
+                            "previous_price": str(previous),
+                            "previous_date": str(previous_day),
+                            "drop_percent": str(drop.quantize(Decimal("0.1"))),
+                        }
+                    )
+            unit = (c["per"] or {}).get("unit", f"p{c['id']}")
+            amount = Decimal(c["per"]["amount"]) if c["per"] else c["price"]
+            lowest = None
+            for key, _, store_name, day, price, currency, size, product_id in rows:
+                if key != c["key"] or currency != c["currency"]:
+                    continue
+                paid_unit, paid_amount = comparable(price, size, product_id)
+                if paid_unit == unit and (lowest is None or paid_amount <= lowest[0]):
+                    lowest = (paid_amount, store_name, day, price, size)
+            if lowest is not None and amount < lowest[0]:
+                _, store_name, day, price, size = lowest
+                entry = {
+                    "unit_price": str(price),
+                    "currency": c["currency"],
+                    "date": str(day),
+                    "store": store_name,
+                }
+                per = price_per_standard_unit(price, size)
+                if per is not None:
+                    entry["price_per"] = per
+                rules.append({"rule": "below_lowest_paid", "lowest_paid": entry})
+            if not rules:
+                continue
+            item = {
+                "product_group": c["key"],
+                "name": groups[c["key"]]["name"],
+                "store": c["store"],
+                "current_price": current_price_entry(c),
+                "rules": rules,
+            }
+            hint = _cheaper_hint(groups[c["key"]]["stores"], offers.get(c["key"], []))
+            if hint and hint["store"] != c["store"]:
+                item["cheaper_at"] = hint
+            drops.append(item)
+        return {"drops": drops[:50], "has_more": len(drops) > 50}
+
+    server.add_tool(
+        price_drops,
         annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
 

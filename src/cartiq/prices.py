@@ -39,6 +39,11 @@ CATALOG_CURRENCY = "CRC"
 # Hints and deals use only prices checked this recently, never unavailable ones.
 FRESH_PRICE_DAYS = 3
 CHEAPER_AT_MIN_SAVING = Decimal("0.05")
+# Deals (price_drops): a drop is at least this far below the previous recorded
+# price within PRICE_DROP_WINDOW_DAYS, or below the lowest unit price paid in
+# RECENT_PURCHASE_DAYS.
+PRICE_DROP_MIN_DROP = Decimal("0.10")
+PRICE_DROP_WINDOW_DAYS = 60
 
 
 @dataclass(frozen=True)

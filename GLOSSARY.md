@@ -37,3 +37,5 @@
 **Current price** — A Catalog Product's refreshed `latest_price`, shown by `compare_prices` with the date it was checked; omitted when the product is Unavailable or the price is more than 3 days old.
 
 **Cheaper-at hint** — The `cheaper_at` field of a `compare_prices` group: another Store whose Current price per kg, L or unit (same currency) is at least 5% below that of the Store the owner last bought at.
+
+**Price drop** — A product the owner buys (`price_drops`) whose Current price, in the same currency and per kg, L or unit, is at least 10% below its previous recorded price in the last 60 days (`price_drop`) or below the lowest unit price paid in the last 12 months (`below_lowest_paid`). Shown on demand by `/ofertas`; never pushed.

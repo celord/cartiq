@@ -241,6 +241,19 @@ the same currency and unit are compared. The logic is the pure
 `cartiq.prices.cheaper_at`, reused by later recommendation tools. This amends
 #38 decision 5 (paid-only) as decided in ADR-0004. At most 50 groups, with `has_more`.
 
+`price_drops` (read-only, no arguments) lists products the owner buys whose
+current catalog price is a deal. Only a Current price counts (checked within
+3 days, `FRESH_PRICE_DAYS`, and not Unavailable), compared in the same currency
+and per kg, L or unit when sizes parse. Each drop carries the rules that fired:
+`price_drop` (at least 10% below the previous recorded price within the last
+60 days: `PRICE_DROP_MIN_DROP`, `PRICE_DROP_WINDOW_DAYS`) with `previous_price`
+and `drop_percent`, and `below_lowest_paid` (below the lowest unit price paid
+for the product group in the last 12 months, `RECENT_PURCHASE_DAYS`) with the
+`lowest_paid` purchase. It also carries `cheaper_at` when another Store is at
+least 5% cheaper. Ignored lines and credit notes never count as purchases.
+Results are capped at 50 with `has_more`. Nothing is pushed: the Telegram
+`/ofertas` command asks for this view on demand.
+
 `semantic_search` finds purchases by meaning when keywords miss (for example,
 `lácteos` finds a matched "Leche entera"). It takes a required `query` and the
 same optional `from`, `to` and `store` filters, embeds the query in Python and
@@ -399,7 +412,7 @@ and can be configured for a different endpoint. Compose overrides it with
 `CARTIQ_MCP_URL=http://mcp:8000/mcp`.
 
 The bot remembers the last 10 messages per chat for up to 24 hours. Use
-`/start` for examples, `/nuevo` to clear the conversation and `/estado` to
+`/start` for examples, `/ofertas` for products whose price dropped, `/nuevo` to clear the conversation and `/estado` to
 check ingestion, unmatched lines, CABYS health, held Notas de Crédito and
 credit notes with excess credit. If the model fails or
 returns an empty response, the bot retries once and then uses `fallback_model`.

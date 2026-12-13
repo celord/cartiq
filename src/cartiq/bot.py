@@ -34,6 +34,7 @@ HELP_MESSAGE = (
     "Los cambios se aplican solo cuando tocas ✅ Confirmar; 📌 marca un producto "
     "fijado y 🚫 una línea ignorada.\n"
     "/revisar te propone limpiar líneas sin producto. "
+    "/ofertas muestra productos que compras con precio bajo. "
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
 WRITE_PROMPT = (
@@ -52,6 +53,12 @@ REVIEW_PROMPT = (
     "las líneas sin producto o con producto dudoso, con el mejor candidato de cada "
     "una. Para las que tengan un candidato claro propón fijarlo con "
     "pin_product_match; para líneas que no son compras reales propón ignorarlas."
+)
+OFFERS_PROMPT = (
+    "Muéstrame las ofertas: usa price_drops y lista los productos que compro cuyo "
+    "precio actual bajó, con la regla que se cumplió (price_drop: al menos 10% menos "
+    "que el precio anterior; below_lowest_paid: menos que el menor precio que pagué), "
+    "el precio actual con su fecha y, si viene, la tienda de cheaper_at."
 )
 CONFIRM, CANCEL = "ok:", "no:"
 
@@ -355,7 +362,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda. Cada tienda puede traer current_price (precio actual del catálogo con la fecha en que se revisó; es el precio de lista, no lo pagado) y cada grupo cheaper_at cuando otra tienda es al menos 5% más barata por kg/L/unidad que la última tienda donde compró: menciónalo con la fecha del precio."
+                "content": f"Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda. Cada tienda puede traer current_price (precio actual del catálogo con la fecha en que se revisó; es el precio de lista, no lo pagado) y cada grupo cheaper_at cuando otra tienda es al menos 5% más barata por kg/L/unidad que la última tienda donde compró: menciónalo con la fecha del precio. Para ofertas usa price_drops (productos que compra cuyo precio actual bajó al menos 10% frente al precio anterior de los últimos 60 días, o quedó por debajo del menor precio que pagó en 12 meses; indica qué regla se cumplió y no envíes avisos por tu cuenta)."
                 + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),
@@ -519,6 +526,8 @@ class Bot:
                 command = text.strip().split()[0].split("@")[0].lower()
                 if command == "/revisar":
                     text = REVIEW_PROMPT
+                elif command == "/ofertas":
+                    text = OFFERS_PROMPT
                 else:
                     if command == "/start":
                         answer = HELP_MESSAGE
