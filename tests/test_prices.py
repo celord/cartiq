@@ -387,3 +387,49 @@ def test_refresh_job_runs_the_refresh(db):
     scheduler.run("refresh-prices")
 
     assert row(db, rice)[0] == Decimal(7)
+
+
+def coverage_status(db, *, setup):
+    with psycopg.connect(db) as conn:
+        seed_stores(conn)
+        setup(conn)
+    bot = make_bot(None, echo_llm([]), recording_telegram([]), db, owner=OWNER)
+    return bot.status()
+
+
+def test_status_warns_when_cross_store_coverage_is_below_target(db):
+    def setup(conn):
+        shared = canonical(conn)
+        bought(conn, product(conn, "walmart", "a", canonical=shared))
+        product(conn, "pricesmart", "a", canonical=shared)
+        for code in ("b", "c"):
+            bought(conn, product(conn, "walmart", code))
+        # excluded: ignored, credit note, too old, other owner
+        bought(conn, product(conn, "walmart", "d"), ignored=True)
+        bought(
+            conn,
+            product(conn, "walmart", "e"),
+            document_type="NotaCreditoElectronica",
+        )
+        bought(conn, product(conn, "walmart", "f"), days_ago=400)
+        bought(conn, product(conn, "walmart", "g"), owner="someone-else")
+
+    text = coverage_status(db, setup=setup)
+
+    assert "Cobertura entre tiendas baja: 33% (1 de 3) → revisar #53" in text
+
+
+def test_status_is_silent_at_or_above_the_coverage_target(db):
+    def setup(conn):
+        for code in ("a", "b", "c"):
+            shared = canonical(conn)
+            bought(conn, product(conn, "walmart", code, canonical=shared))
+            if code != "c":
+                product(conn, "pricesmart", code, canonical=shared)
+        # 2 of 3 = 66% is above the target; exactly 60% also stays silent
+
+    assert "Cobertura" not in coverage_status(db, setup=setup)
+
+
+def test_status_is_silent_without_recent_purchases(db):
+    assert "Cobertura" not in coverage_status(db, setup=lambda conn: None)

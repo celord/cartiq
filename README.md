@@ -182,6 +182,12 @@ A Store with no catalog adapter configured is logged and skipped. When every
 request to a Store fails on 3 consecutive Costa Rica nights, `/estado` shows a
 `Tiendas:` Store breakage line until a request to that Store succeeds again.
 
+`/estado` also shows `Cobertura entre tiendas baja: N% (x de y) → revisar #53`
+when less than `COVERAGE_TARGET` (60%) of the Catalog Products bought in the
+last 12 months (Ignored and credit-note lines excluded) have a Canonical Product
+with a member at another Store. At or above the target, or with no purchases,
+nothing is shown.
+
 ## MCP search service
 
 Add the following to the existing `~/.config/cartiq/config.toml` (the top-level
@@ -438,7 +444,7 @@ and can be configured for a different endpoint. Compose overrides it with
 
 The bot remembers the last 10 messages per chat for up to 24 hours. Use
 `/start` for examples, `/ofertas` for products whose price dropped, `/lista` for what is due to buy again, `/nuevo` to clear the conversation and `/estado` to
-check ingestion, unmatched lines, CABYS health, held Notas de Crédito and
+check ingestion, unmatched lines, CABYS health, low cross-Store coverage, held Notas de Crédito and
 credit notes with excess credit. If the model fails or
 returns an empty response, the bot retries once and then uses `fallback_model`.
 

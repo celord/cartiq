@@ -47,6 +47,9 @@ PRICE_DROP_WINDOW_DAYS = 60
 # Shopping suggestions: a group bought on at least this many distinct days in
 # RECENT_PURCHASE_DAYS is due once the days since its last purchase reach this
 # fraction of the median gap between purchase days.
+# /estado warns (ADR-0005 amendment, #53) when less of what is bought than this
+# has a Canonical Product with a member at another Store.
+COVERAGE_TARGET = Decimal("0.60")
 SUGGESTION_MIN_PURCHASES = 3
 SUGGESTION_DUE_FRACTION = Decimal("0.9")
 
@@ -224,3 +227,28 @@ def broken_stores(conn: psycopg.Connection) -> list[tuple[str, int]]:
            WHERE r.failed_nights >= %s ORDER BY s.name""",
         (BREAKAGE_NIGHTS,),
     ).fetchall()
+
+
+def coverage_warning(conn: psycopg.Connection, owner: str, now: datetime) -> str:
+    """The /estado line when cross-Store coverage is below COVERAGE_TARGET."""
+    x, y = conn.execute(
+        f"""WITH bought AS (
+               SELECT DISTINCT c.id, c.store_id, c.canonical_product_id
+               FROM product_match m
+               JOIN invoice_line l USING (invoice_id, line_number)
+               JOIN invoice i ON i.id = l.invoice_id
+               JOIN catalog_product c ON c.id = m.catalog_product_id
+               WHERE i.owner = %s AND i.issued_at >= %s
+                 AND {NOT_IGNORED} AND {NOT_CREDIT_NOTE}
+           )
+           SELECT count(*) FILTER (WHERE EXISTS (
+                      SELECT 1 FROM catalog_product o
+                      WHERE o.canonical_product_id = b.canonical_product_id
+                        AND o.store_id <> b.store_id)),
+                  count(*)
+           FROM bought b""",
+        (owner, now - timedelta(days=RECENT_PURCHASE_DAYS)),
+    ).fetchone()
+    if y == 0 or Decimal(x) / y >= COVERAGE_TARGET:
+        return ""
+    return f"\nCobertura entre tiendas baja: {x * 100 // y}% ({x} de {y}) → revisar #53"
