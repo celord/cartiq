@@ -26,3 +26,13 @@ This means some products have no counterpart at the other Store. For those, `com
 - Gaps get a clearly labelled suggestion instead of a dead end. Recommendations stay as trustworthy as before.
 - Embedding similarity can still suggest the wrong product. The guess flag and the wording are what keep the user from being misled.
 - If #53 finds that gaps still hurt, option C comes next.
+
+## Amendment (2026-12-14, from the #53 grill)
+
+We are not deciding option C until there is evidence.
+
+- **The trigger.** `/estado` shows cross-Store coverage only when it is below the named constant `COVERAGE_TARGET = 60%`. The line reads "Cobertura entre tiendas baja: N% (x de y) → revisar #53".
+  - Coverage is the share of Catalog Products bought in the last 12 months whose Canonical Product has a member at another Store.
+  - At or above the target, nothing is shown, like every other `/estado` section. There is no push notification.
+- **No quality tracking.** We don't track how good the guesses are; the user judges them when circling back.
+- **The check.** On 2027-01-31, look at coverage and at how good the guesses have been. If coverage is below 60% or the guesses often miss, grill option C. Otherwise close #53.
