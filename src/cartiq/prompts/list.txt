@@ -1,0 +1,1 @@
+Sugiéreme qué comprar: usa shopping_suggestions y lista los productos que ya toca volver a comprar, con la cantidad habitual, los días desde la última compra (y cada cuántos días suelo comprarlo) y, si viene, la tienda de cheapest_store.

@@ -21,6 +21,14 @@ from psycopg.types.json import Json
 from cartiq.config import BotSettings
 from cartiq.credits import AMBIGUOUS, CURRENCY_MISMATCH, NOT_CREDIT_NOTE, UNLINKED
 from cartiq.prices import broken_stores, coverage_warning
+from cartiq.prompts import (
+    LIST_PROMPT,
+    OFFERS_PROMPT,
+    PROMPT_VERSION,
+    REVIEW_PROMPT,
+    SYSTEM_PROMPT,
+    WRITE_PROMPT,
+)
 from cartiq.timezone import COSTA_RICA
 
 TOOL_MARKUP = re.compile(r"<tool_call>|<function=")
@@ -38,35 +46,7 @@ HELP_MESSAGE = (
     "/lista sugiere qué productos ya toca volver a comprar. "
     "/nuevo inicia una conversación nueva. /estado muestra el estado del sistema."
 )
-WRITE_PROMPT = (
-    " Para corregir datos usa pin_product_match (fija el producto de una línea), "
-    "unpin_product_match, ignore_invoice_line (excluye una línea de los totales) o "
-    "unignore_invoice_line; identifica la línea con clave y line_number de "
-    "search_purchases o get_invoice. Estos cambios esperan a que el usuario toque "
-    "✅ Confirmar; dile que confirme con el botón. list_changes, list_pinned y "
-    "list_ignored muestran el historial y los cambios activos. Para limpiar datos usa "
-    "find_cleanup_candidates (líneas sin producto o dudosas, con candidatos de la "
-    "misma tienda) y propón un cambio por línea."
-)
 PREVIEW_ERROR_MESSAGE = "No pude preparar ese cambio; no se aplicó nada."
-REVIEW_PROMPT = (
-    "Revisa mis compras para limpiar datos: usa find_cleanup_candidates y muéstrame "
-    "las líneas sin producto o con producto dudoso, con el mejor candidato de cada "
-    "una. Para las que tengan un candidato claro propón fijarlo con "
-    "pin_product_match; para líneas que no son compras reales propón ignorarlas."
-)
-OFFERS_PROMPT = (
-    "Muéstrame las ofertas: usa price_drops y lista los productos que compro cuyo "
-    "precio actual bajó, con la regla que se cumplió (price_drop: al menos 10% menos "
-    "que el precio anterior; below_lowest_paid: menos que el menor precio que pagué), "
-    "el precio actual con su fecha y, si viene, la tienda de cheaper_at."
-)
-LIST_PROMPT = (
-    "Sugiéreme qué comprar: usa shopping_suggestions y lista los productos que ya "
-    "toca volver a comprar, con la cantidad habitual, los días desde la última "
-    "compra (y cada cuántos días suelo comprarlo) y, si viene, la tienda de "
-    "cheapest_store."
-)
 CONFIRM, CANCEL = "ok:", "no:"
 
 # Turns older than this are dropped from memory and pruned from the table.
@@ -369,8 +349,7 @@ class Bot:
         messages = [
             {
                 "role": "system",
-                "content": f'Hoy es {today}. Responde brevemente en el idioma del usuario, usando ₡ para montos y listas con viñetas en lugar de tablas. Consulta las herramientas para responder sobre compras: usa semantic_search para categorías o descripciones (p. ej. lácteos, limpieza) y search_purchases con palabras clave en español para productos concretos; para comparar precios pagados entre tiendas usa compare_prices (último y menor precio por tienda, y precio por kg/L/unidad cuando se conoce el tamaño). Si cross_store es false, di que no hay datos entre tiendas para ese producto y da solo los precios de la única tienda; si trae similar_elsewhere, preséntalos como "posiblemente equivalente" (guess: true, nunca el mismo producto ni una recomendación de ahorro). Cada tienda puede traer current_price (precio actual del catálogo con la fecha en que se revisó; es el precio de lista, no lo pagado) y cada grupo cheaper_at cuando otra tienda es al menos 5% más barata por kg/L/unidad que la última tienda donde compró: menciónalo con la fecha del precio. Para ofertas usa price_drops (productos que compra cuyo precio actual bajó al menos 10% frente al precio anterior (el cambio debe haberse observado en los últimos 60 días), o quedó por debajo del menor precio que pagó en 12 meses; indica qué regla se cumplió y no envíes avisos por tu cuenta). Para sugerir qué comprar usa shopping_suggestions (productos comprados al menos 3 días distintos en 12 meses que ya toca recomprar: cantidad habitual por día de compra, días desde la última compra y tienda más barata cheapest_store); no guardes ninguna lista.'
-                + WRITE_PROMPT,
+                "content": SYSTEM_PROMPT.replace("{today}", str(today)) + WRITE_PROMPT,
             },
             *self.memory.history(chat_id),
             {"role": "user", "content": text},
@@ -392,6 +371,12 @@ class Bot:
                 if not isinstance(content, str) or not content.strip():
                     raise ValueError("empty LLM response")
                 self.memory.append_exchange(chat_id, text, content)
+                logger.info(
+                    "chat turn: prompt_version=%s model=%s owner=%s",
+                    PROMPT_VERSION,
+                    active_model,
+                    self.owner,
+                )
                 return content
             if round_number == 5:
                 raise ValueError("LLM exceeded tool round limit")

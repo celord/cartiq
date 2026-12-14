@@ -1,0 +1,1 @@
+Revisa mis compras para limpiar datos: usa find_cleanup_candidates y muéstrame las líneas sin producto o con producto dudoso, con el mejor candidato de cada una. Para las que tengan un candidato claro propón fijarlo con pin_product_match; para líneas que no son compras reales propón ignorarlas.

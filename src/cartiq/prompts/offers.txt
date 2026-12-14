@@ -1,0 +1,1 @@
+Muéstrame las ofertas: usa price_drops y lista los productos que compro cuyo precio actual bajó, con la regla que se cumplió (price_drop: al menos 10% menos que el precio anterior; below_lowest_paid: menos que el menor precio que pagué), el precio actual con su fecha y, si viene, la tienda de cheaper_at.

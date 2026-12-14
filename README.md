@@ -434,6 +434,19 @@ must be accessible inside its read-only mount. Create a Telegram bot with
 BotFather and supply your own numeric user ID. Never put secrets in config,
 environment variables, or command-line arguments.
 
+### Prompts and turn record
+
+The bot's prompts live as text files in `src/cartiq/prompts/` (package data,
+loaded with `importlib.resources`; `system.txt` holds a `{today}` placeholder).
+`src/cartiq/prompts/VERSION` is the single `PROMPT_VERSION` of the whole set.
+Bumping it is manual: increment that number in the same commit as any prompt
+wording change.
+
+Each answered chat turn emits one INFO log line, `chat turn: prompt_version=…
+model=… owner=…`. `model` is the model that actually answered (it differs from
+the configured `model` when the fallback was used). No message text or other
+personal data is logged.
+
 Apply database migrations as described above, then run
 `docker compose --profile bot up --build -d`. This starts the bot and its MCP
 and Postgres dependencies. The bot uses Telegram long polling, so no inbound
